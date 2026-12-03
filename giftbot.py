@@ -199,6 +199,8 @@ def text_of(g):
     gid = id_of(g)
     price = price_of(g)
     num = num_of(g)
+    slug = getattr(g, "slug", "") or ""
+    link = f"https://t.me/nft/{slug}" if slug else ""
     return (
         "✨ <b>فرصة هدية مميزة!</b> ✨\n"
         "────────────────────\n"
@@ -207,7 +209,8 @@ def text_of(g):
         f"🎨 <b>الموديل:</b> <b>{a['model'] or 'الكل'}</b>\n"
         f"🖼 <b>الخلفية:</b> <b>{a['backdrop'] or 'الكل'}</b>\n"
         f"✨ <b>الرمز:</b> <b>{a['symbol'] or 'الكل'}</b>\n"
-        "────────────────────\n"
+        + (f"🔗 <a href=\"{link}\">فتح الهدية</a>\n" if link else "")
+        + "────────────────────\n"
         "⚡ <i>سارع بالشراء قبل نفاد العرض!</i>"
     )
 
