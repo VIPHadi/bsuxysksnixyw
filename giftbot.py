@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v4.7 — مراقبة هدايا + نشر في قناة + تحكم كامل بالأسعار
+giftbot.py v4.7 — مراقبة هدايا بالنجوم فقط + نشر في قناة + تحكم بالأسعار
 Secrets: SESSION | OWNER | BOT_TOKEN | CHAT_ID | CHANNEL_ID
 """
 import asyncio
@@ -163,7 +163,7 @@ def attrs_of(g):
 
 
 def price_of(g):
-    # سعر السوق الثانوي بالنجوم فقط (نتجاهل أي سعر بالـ TON)
+    # سعر السوق الثانوي بالنجوم فقط؛ أي سعر بالتون (StarsTonAmount) يُتجاهل
     val = getattr(g, "resell_amount", None) or []
     if not isinstance(val, (list, tuple)):
         val = [val]
@@ -253,7 +253,6 @@ client = TelegramClient(
 rr_index, gift_cache, cache_time = 0, [], 0
 MIN_DELAY = INTERVAL
 adaptive_delay = INTERVAL
-raw_sample_printed = False
 
 
 async def refresh_gift_ids():
@@ -275,7 +274,7 @@ async def refresh_gift_ids():
 
 
 async def scan():
-    global rr_index, adaptive_delay, raw_sample_printed
+    global rr_index, adaptive_delay
     ids = await refresh_gift_ids()
     if not ids:
         return 0
@@ -304,12 +303,6 @@ async def scan():
                 min_found,
                 len(in_range),
             )
-
-            if gifts and not prices and not raw_sample_printed:
-                raw_sample_printed = True
-                first = gifts[0]
-                keys = list(first.to_dict().keys()) if hasattr(first, "to_dict") else list(vars(first).keys())
-                log.info("GIFT_FIELDS: %s", keys)
 
             adaptive_delay = max(MIN_DELAY, adaptive_delay * 0.85)
             for g in in_range:
