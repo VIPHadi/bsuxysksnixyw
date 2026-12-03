@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v4.9 — مراقبة هدايا معروضة بالنجوم فقط + نشر في قناة + تحكم بالأسعار
+giftbot.py v5.0 — مراقبة هدايا معروضة بالنجوم فقط + نشر عشوائي + تحكم بالأسعار
 Secrets: SESSION | OWNER | BOT_TOKEN | CHAT_ID | CHANNEL_ID
 """
 import asyncio
 import json
 import logging
 import os
+import random
 import sys
 import time
 
@@ -29,8 +30,11 @@ CHANNEL = os.getenv("CHANNEL_ID", "")
 
 INTERVAL = float(os.getenv("INTERVAL", "2.0"))
 SCAN_PER_CYCLE = int(os.getenv("SCAN_PER_CYCLE", "10"))
+MAX_PER_CYCLE = int(os.getenv("MAX_PER_CYCLE", "3"))
 DEDUP_MIN = int(os.getenv("DEDUP_MIN", "30"))
 SEND_GAP = float(os.getenv("SEND_GAP", "2.0"))
+MIN_PRICE = int(os.getenv("MIN_PRICE", "50"))
+MAX_PRICE = int(os.getenv("MAX_PRICE", "5000"))
 
 logging.basicConfig(
     level=logging.INFO,
@@ -40,8 +44,8 @@ log = logging.getLogger("giftbot")
 
 CONFIG = "config.json"
 DEFAULT = {
-    "min_price": 50,
-    "max_price": 300,
+    "min_price": MIN_PRICE,
+    "max_price": MAX_PRICE,
     "gift_ids": [],
     "dedup_min": DEDUP_MIN,
     "models": [],
@@ -170,11 +174,11 @@ def _resell_items(g):
 
 
 def has_ton(g):
-    # True إذا الهدية معروضة بالتون (ما تقدر تنشرى بالنجوم)
     return any("ton" in type(it).__name__.lower() for it in _resell_items(g))
 
 
 def price_of(g):
+    # الهدية المعروضة بالتون ما تنحسب أبداً
     if has_ton(g):
         return 0
     for it in _resell_items(g):
@@ -237,19 +241,20 @@ def text_of(g):
 seen = {}
 
 
-def is_new(g):
-    gid = id_of(g)
-    num = num_of(g)
-    price = price_of(g)
-    key = (gid, num, price)
+def _prune():
     now = time.time()
     for k in list(seen):
         if now - seen[k] > int(CFG["dedup_min"]) * 60:
             seen.pop(k)
-    if key in seen:
-        return False
-    seen[key] = now
-    return True
+
+
+def is_fresh(g):
+    _prune()
+    return (id_of(g), num_of(g), price_of(g)) not in seen
+
+
+def mark_seen(g):
+    seen[(id_of(g), num_of(g), price_of(g))] = time.time()
 
 
 client = TelegramClient(
@@ -258,7 +263,7 @@ client = TelegramClient(
     API_HASH,
 )
 
-rr_index, gift_cache, cache_time = 0, [], 0
+gift_cache, cache_time = [], 0
 MIN_DELAY = INTERVAL
 adaptive_delay = INTERVAL
 
@@ -282,14 +287,16 @@ async def refresh_gift_ids():
 
 
 async def scan():
-    global rr_index, adaptive_delay
+    global adaptive_delay
     ids = await refresh_gift_ids()
     if not ids:
         return 0
-    sent = 0
-    for _ in range(min(SCAN_PER_CYCLE, len(ids))):
-        gid = ids[rr_index % len(ids)]
-        rr_index += 1
+
+    # عينة عشوائية من الهدايا كل دورة
+    batch = random.sample(ids, min(SCAN_PER_CYCLE, len(ids)))
+    candidates = []
+
+    for gid in batch:
         try:
             res = await client(
                 functions.payments.GetResaleStarGiftsRequest(
@@ -303,29 +310,19 @@ async def scan():
             ton_cnt = sum(1 for x in gifts if has_ton(x))
             star_cnt = sum(1 for x in gifts if price_of(x) > 0)
             in_range = [x for x in gifts if passes_filters(x)]
+            fresh = [x for x in in_range if is_fresh(x)]
 
             log.info(
-                "فحص gift_id=%s | معروض=%s | بالتون=%s | بالنجوم=%s | ضمن النطاق=%s",
-                gid,
-                len(gifts),
-                ton_cnt,
-                star_cnt,
-                len(in_range),
+                "فحص gift_id=%s | معروض=%s | بالتون=%s | بالنجوم=%s | ضمن النطاق=%s | جديد=%s",
+                gid, len(gifts), ton_cnt, star_cnt, len(in_range), len(fresh),
             )
 
+            # من كل هدية نختار واحدة بس
+            if fresh:
+                candidates.append(random.choice(fresh))
+
             adaptive_delay = max(MIN_DELAY, adaptive_delay * 0.85)
-            for g in in_range:
-                if sent >= 5:
-                    break
-                if is_new(g):
-                    if await publish(text_of(g)):
-                        sent += 1
-                        log.info(
-                            "تم رصد وإرسال هدية id=%s رقم=%s بسعر=%s⭐",
-                            id_of(g),
-                            num_of(g),
-                            price_of(g),
-                        )
+
         except FloodWaitError as e:
             wait = e.seconds + 2
             adaptive_delay = min(max(adaptive_delay * 2, wait), 180)
@@ -334,6 +331,20 @@ async def scan():
             break
         except Exception as e:
             log.warning("خطأ فحص resale %s: %s", gid, e)
+
+    # ترتيب عشوائي للمرشحين، وإرسال حد أقصى MAX_PER_CYCLE
+    random.shuffle(candidates)
+    sent = 0
+    for g in candidates[:MAX_PER_CYCLE]:
+        if not is_fresh(g):
+            continue
+        mark_seen(g)
+        if await publish(text_of(g)):
+            sent += 1
+            log.info(
+                "تم رصد وإرسال هدية id=%s رقم=%s بسعر=%s⭐",
+                id_of(g), num_of(g), price_of(g),
+            )
     return sent
 
 
@@ -382,8 +393,8 @@ def menu_text():
         f"└ القناة (<code>{CHANNEL or 'غير مربوطة'}</code>): <b>{chan_state}</b>\n\n"
         "🛠 <b>أوامر التحكم:</b>\n"
         "• /minprice <code>50</code> — تحديد أقل سعر\n"
-        "• /maxprice <code>300</code> — تحديد أعلى سعر\n"
-        "• /price <code>50-300</code> — تحديد النطاق كامل\n"
+        "• /maxprice <code>5000</code> — تحديد أعلى سعر\n"
+        "• /price <code>50-5000</code> — تحديد النطاق كامل\n"
         "• /only <code>123,456</code> — مراقبة هدايا محددة (<code>0</code> = الكل)\n"
         "• /model <code>happy</code> — فلترة حسب الموديل (<code>0</code> = الكل)\n"
         "• /chan <code>on|off</code> — تفعيل أو تعطيل النشر في القناة\n"
@@ -424,7 +435,7 @@ async def c_max(u: Update, c: ContextTypes.DEFAULT_TYPE):
             parse_mode="HTML",
         )
     except Exception:
-        await u.message.reply_text("⚠️ الصيغة الصحيحة: <code>/maxprice 300</code>", parse_mode="HTML")
+        await u.message.reply_text("⚠️ الصيغة الصحيحة: <code>/maxprice 5000</code>", parse_mode="HTML")
 
 
 async def c_price(u: Update, c: ContextTypes.DEFAULT_TYPE):
@@ -443,7 +454,7 @@ async def c_price(u: Update, c: ContextTypes.DEFAULT_TYPE):
             parse_mode="HTML",
         )
     except Exception:
-        await u.message.reply_text("⚠️ الصيغة الصحيحة: <code>/price 50-300</code>", parse_mode="HTML")
+        await u.message.reply_text("⚠️ الصيغة الصحيحة: <code>/price 50-5000</code>", parse_mode="HTML")
 
 
 async def c_only(u: Update, c: ContextTypes.DEFAULT_TYPE):
@@ -570,7 +581,7 @@ async def main():
         await tg.updater.start_polling(allowed_updates=Update.ALL_TYPES)
         await send_to(
             CHAT_ID,
-            "🎁 <b>Gift Bot v4.9 جاهز ويعمل!</b>\n"
+            "🎁 <b>Gift Bot v5.0 جاهز ويعمل!</b>\n"
             "────────────────────\n"
             "أرسل /giftbot لعرض لوحة التحكم والأوامر.",
         )
