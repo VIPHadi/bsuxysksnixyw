@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v8.1 — الرادار النقي (معاينة الصورة + أزرار تحكم)
+giftbot.py v8.3 — (تنسيق مختصر + أزرار القناة)
 """
 import asyncio
 import json
@@ -33,6 +33,10 @@ DEDUP_MIN = int(os.getenv("DEDUP_MIN", "30"))
 SEND_GAP = float(os.getenv("SEND_GAP", "2.0"))
 MIN_PRICE = int(os.getenv("MIN_PRICE", "10")) 
 MAX_PRICE = int(os.getenv("MAX_PRICE", "5000"))
+
+# ضع هنا يوزر حسابك (بدون @) ليظهر في زر الحقوق
+# تم وضع @WwWwWwZ كقيمة افتراضية
+OWNER_USERNAME = os.getenv("OWNER_USERNAME", "WwWwWwZ") 
 
 logging.basicConfig(
     level=logging.INFO,
@@ -81,7 +85,6 @@ async def send_to(chat, text, reply_markup=None):
             "chat_id": chat,
             "text": text,
             "parse_mode": "HTML",
-            # تفعيل معاينة الروابط (لإظهار الصورة)
             "disable_web_page_preview": False, 
         }
         if reply_markup:
@@ -112,29 +115,44 @@ async def publish(text, link=None):
         if wait > 0:
             await asyncio.sleep(wait)
 
-        buttons = []
-        row1 = []
-        if link:
-            row1.append(InlineKeyboardButton("🛒 شراء فوري", url=link))
-        row1.append(InlineKeyboardButton("⏹ إيقاف المراقبة", callback_data="toggle_off"))
-        buttons.append(row1)
-
-        row2 = [
-            InlineKeyboardButton("▶️ تشغيل المراقبة", callback_data="toggle_on"),
-            InlineKeyboardButton("📊 حالة البوت", callback_data="status")
-        ]
-        buttons.append(row2)
-        
-        markup = InlineKeyboardMarkup(buttons)
-
         tasks = []
         targets = []
+
+        # 1. أزرار حسابك الشخصي (DM)
         if CHAT_ID:
+            dm_buttons = []
+            row1 = []
+            if link:
+                row1.append(InlineKeyboardButton("🛒 شراء فوري", url=link))
+            row1.append(InlineKeyboardButton("⏹ إيقاف", callback_data="toggle_off"))
+            dm_buttons.append(row1)
+
+            row2 = [
+                InlineKeyboardButton("▶️ تشغيل", callback_data="toggle_on"),
+                InlineKeyboardButton("📊 الحالة", callback_data="status")
+            ]
+            dm_buttons.append(row2)
+            
+            markup_dm = InlineKeyboardMarkup(dm_buttons)
             targets.append(("BOT/DM", CHAT_ID))
-            tasks.append(send_to(CHAT_ID, text, markup))
+            tasks.append(send_to(CHAT_ID, text, markup_dm))
+
+        # 2. أزرار القناة (Channel)
         if CHANNEL and CFG.get("post_channel", True):
+            ch_buttons = []
+            row1 = []
+            if link:
+                row1.append(InlineKeyboardButton("🛒 شراء فوري", url=link))
+            
+            owner_link = f"https://t.me/{OWNER_USERNAME}" if OWNER_USERNAME else "https://t.me/Telegram"
+            row1.append(InlineKeyboardButton("👤 الحقوق", url=owner_link))
+            
+            ch_buttons.append(row1)
+            markup_ch = InlineKeyboardMarkup(ch_buttons)
+            
             targets.append(("CHANNEL", CHANNEL))
-            tasks.append(send_to(CHANNEL, text, markup))
+            tasks.append(send_to(CHANNEL, text, markup_ch))
+
         if not tasks:
             log.warning("لا يوجد CHAT_ID ولا CHANNEL مفعل للإرسال!")
             return False
@@ -209,20 +227,13 @@ def text_of(g):
     slug = getattr(g, "slug", "") or ""
     link = f"https://t.me/nft/{slug}" if slug else ""
     
-    # التنسيق الجديد: وضع الرابط في سطر منفصل ليقوم تيليجرام بجلب الصورة
     text = (
-        "✨ <b>فرصة هدية مميزة!</b> ✨\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 <b>السعر:</b> <code>{price}</code> ⭐ نجمة\n"
+        f"⭐ <b>السعر:</b> <code>{price}</code> نجمة\n"
         f"🆔 <b>المعرّف:</b> <code>{gid}</code>\n"
-        f"🔢 <b>الرقم:</b> <code>{num or '—'}</code>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"🎨 <b>الموديل:</b> {a['model'] or 'غير محدد'}\n"
-        f"🖼 <b>الخلفية:</b> {a['backdrop'] or 'غير محدد'}\n"
-        f"✨ <b>الرمز:</b> {a['symbol'] or 'غير محدد'}\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "⚡ <i>سارع بالشراء قبل نفاد العرض!</i>\n\n"
-        f"{link}" # الرابط في النهاية ليظهر كمعاينة
+        f"🎨 <b>الموديل:</b> {a['model'] or '—'}\n"
+        f"🖼 <b>الخلفية:</b> {a['backdrop'] or '—'}\n"
+        f"✨ <b>الرمز:</b> {a['symbol'] or '—'}\n\n"
+        f"🔗 {link}"
     )
     return text, link
 
@@ -350,8 +361,6 @@ async def loop():
             log.warning("loop: %s", e)
         await asyncio.sleep(max(0.8, adaptive_delay - (time.time() - t)))
 
-# ----------------- أوامر البوت والأزرار -----------------
-
 def is_owner(update):
     return update.effective_user and str(update.effective_user.id) == str(CHAT_ID)
 
@@ -421,8 +430,6 @@ async def button_handler(u: Update, c: ContextTypes.DEFAULT_TYPE):
         
     await q.answer()
 
-# ---------------------------------------------------------
-
 async def main():
     global TASK
     await client.start()
@@ -443,7 +450,7 @@ async def main():
         
         await send_to(
             CHAT_ID,
-            "🎁 <b>Gift Bot v8.1 جاهز ويعمل!</b>\n"
+            "🎁 <b>Gift Bot v8.3 جاهز ويعمل!</b>\n"
             "────────────────────\n"
             "أرسل /giftbot لعرض لوحة التحكم والأوامر.",
         )
