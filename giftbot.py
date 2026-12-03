@@ -151,21 +151,17 @@ def attrs_of(g):
 
 
 def price_of(g):
-    for attr in ("resale_amount", "price", "resale_stars", "stars", "sell_price"):
-        val = getattr(g, attr, None)
-        if val is None:
+    # في تيليجرام اسم حقل سعر السوق الثانوي هو resell_amount (قائمة)
+    val = getattr(g, "resell_amount", None) or []
+    if not isinstance(val, (list, tuple)):
+        val = [val]
+    for it in val:
+        # نتجاهل الأسعار بالـ TON ونحسب النجوم فقط
+        if type(it).__name__ == "StarsTonAmount":
             continue
-        items = val if isinstance(val, (list, tuple)) else [val]
-        for it in items:
-            # تجاهل الأسعار بالـ TON، نحتاج النجوم فقط
-            if type(it).__name__ == "StarsTON":
-                continue
-            if isinstance(it, (int, float)) and not isinstance(it, bool):
-                amt = it
-            else:
-                amt = getattr(it, "amount", None)
-            if isinstance(amt, (int, float)) and not isinstance(amt, bool) and amt > 0:
-                return int(amt)
+        amt = getattr(it, "amount", None)
+        if isinstance(amt, (int, float)) and not isinstance(amt, bool) and amt > 0:
+            return int(amt)
     return 0
 
 
@@ -299,10 +295,6 @@ async def scan():
                 first = gifts[0]
                 keys = list(first.to_dict().keys()) if hasattr(first, "to_dict") else list(vars(first).keys())
                 log.info("GIFT_FIELDS: %s", keys)
-                for k in keys:
-                    kl = k.lower()
-                    if "price" in kl or "star" in kl or "amount" in kl or "resale" in kl:
-                        log.info("FIELD %s = %s", k, str(getattr(first, k, None))[:200])
 
             adaptive_delay = max(INTERVAL, adaptive_delay * 0.85)
             for g in in_range:
