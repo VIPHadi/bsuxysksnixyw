@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v5.0 — مراقبة هدايا معروضة بالنجوم فقط + نشر عشوائي + تحكم بالأسعار
+giftbot.py v5.1 — صياد الهدايا الرخيصة بالنجوم (Resale) + إشعارات فورية
 Secrets: SESSION | OWNER | BOT_TOKEN | CHAT_ID | CHANNEL_ID
 """
 import asyncio
@@ -29,11 +29,12 @@ CHAT_ID = os.getenv("CHAT_ID", "")
 CHANNEL = os.getenv("CHANNEL_ID", "")
 
 INTERVAL = float(os.getenv("INTERVAL", "2.0"))
-SCAN_PER_CYCLE = int(os.getenv("SCAN_PER_CYCLE", "10"))
+# تم رفع القيمة الافتراضية لفحص عدد أكبر
+SCAN_PER_CYCLE = int(os.getenv("SCAN_PER_CYCLE", "50"))
 MAX_PER_CYCLE = int(os.getenv("MAX_PER_CYCLE", "3"))
 DEDUP_MIN = int(os.getenv("DEDUP_MIN", "30"))
 SEND_GAP = float(os.getenv("SEND_GAP", "2.0"))
-MIN_PRICE = int(os.getenv("MIN_PRICE", "50"))
+MIN_PRICE = int(os.getenv("MIN_PRICE", "10")) # تم تقليل الحد الأدنى الافتراضي
 MAX_PRICE = int(os.getenv("MAX_PRICE", "5000"))
 
 logging.basicConfig(
@@ -155,8 +156,11 @@ async def publish(text):
 
 
 def attrs_of(g):
+    """استخراج الخصائص بشكل صحيح لهدايا الـ Resale"""
     out = {"model": "", "backdrop": "", "symbol": ""}
-    for a in (getattr(g, "attributes", None) or []):
+    # في هدايا Resale، الخصائص قد تكون داخل g.gift أو g مباشرة
+    gift_obj = getattr(g, "gift", g) 
+    for a in (getattr(gift_obj, "attributes", None) or []):
         if isinstance(a, types.StarGiftAttributeModel):
             out["model"] = getattr(a, "name", "") or ""
         elif isinstance(a, types.StarGiftAttributeBackdrop):
@@ -223,6 +227,7 @@ def text_of(g):
     price = price_of(g)
     num = num_of(g)
     slug = getattr(g, "slug", "") or ""
+    # الرابط المباشر لفتح الهدية داخل التطبيق
     link = f"https://t.me/nft/{slug}" if slug else ""
     return (
         "✨ <b>فرصة هدية مميزة!</b> ✨\n"
@@ -232,7 +237,7 @@ def text_of(g):
         f"🎨 <b>الموديل:</b> <b>{a['model'] or 'الكل'}</b>\n"
         f"🖼 <b>الخلفية:</b> <b>{a['backdrop'] or 'الكل'}</b>\n"
         f"✨ <b>الرمز:</b> <b>{a['symbol'] or 'الكل'}</b>\n"
-        + (f"🔗 <a href=\"{link}\">فتح الهدية</a>\n" if link else "")
+        + (f"🔗 <a href=\"{link}\">اضغط هنا للشراء فوراً</a>\n" if link else "")
         + "────────────────────\n"
         "⚡ <i>سارع بالشراء قبل نفاد العرض!</i>"
     )
@@ -250,11 +255,16 @@ def _prune():
 
 def is_fresh(g):
     _prune()
+    # إذا كانت الهدية رخيصة جداً (أقل من 100 نجمة)، اعتبرها جديدة دائماً ولا تتجاهلها
+    if price_of(g) < 100:
+        return True
     return (id_of(g), num_of(g), price_of(g)) not in seen
 
 
 def mark_seen(g):
-    seen[(id_of(g), num_of(g), price_of(g))] = time.time()
+    # لا نسجل الهدايا الرخيصة جداً في الذاكرة حتى لا نمنع إرسالها مرة أخرى
+    if price_of(g) >= 100:
+        seen[(id_of(g), num_of(g), price_of(g))] = time.time()
 
 
 client = TelegramClient(
@@ -292,8 +302,8 @@ async def scan():
     if not ids:
         return 0
 
-    # عينة عشوائية من الهدايا كل دورة
-    batch = random.sample(ids, min(SCAN_PER_CYCLE, len(ids)))
+    # فحص جميع الهدايا بدلاً من عينة عشوائية
+    batch = ids 
     candidates = []
 
     for gid in batch:
@@ -317,9 +327,11 @@ async def scan():
                 gid, len(gifts), ton_cnt, star_cnt, len(in_range), len(fresh),
             )
 
-            # من كل هدية نختار واحدة بس
+            # من كل هدية نختار الأرخص فقط
             if fresh:
-                candidates.append(random.choice(fresh))
+                # ترتيب المرشحين حسب السعر تصاعدياً واختيار الأرخص
+                fresh.sort(key=lambda x: price_of(x))
+                candidates.append(fresh[0])
 
             adaptive_delay = max(MIN_DELAY, adaptive_delay * 0.85)
 
@@ -581,7 +593,7 @@ async def main():
         await tg.updater.start_polling(allowed_updates=Update.ALL_TYPES)
         await send_to(
             CHAT_ID,
-            "🎁 <b>Gift Bot v5.0 جاهز ويعمل!</b>\n"
+            "🎁 <b>Gift Bot v5.1 جاهز ويعمل!</b>\n"
             "────────────────────\n"
             "أرسل /giftbot لعرض لوحة التحكم والأوامر.",
         )
