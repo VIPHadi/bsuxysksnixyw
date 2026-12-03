@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v4.2 — مراقبة هدايا + نشر في قناة + تحكم كامل بالأسعار
+giftbot.py v4.3 — مراقبة هدايا + نشر في قناة + تحكم كامل بالأسعار
 Secrets: SESSION | OWNER | BOT_TOKEN | CHAT_ID | CHANNEL_ID
 """
 import asyncio, os, sys, json, time, logging
@@ -103,10 +103,28 @@ def attrs_of(g):
     return out
 
 def price_of(g):
-    for attr in ("price", "resale_stars", "stars", "sell_price"):
+    for attr in ("price", "resale_stars", "stars", "sell_price", "resale_price", "amount"):
         val = getattr(g, attr, None)
         if isinstance(val, (int, float)) and val > 0:
             return int(val)
+        if val is not None:
+            for sub in ("stars", "amount", "value", "price"):
+                sval = getattr(val, sub, None)
+                if isinstance(sval, (int, float)) and sval > 0:
+                    return int(sval)
+
+    try:
+        d = g.to_dict() if hasattr(g, "to_dict") else vars(g)
+        for k, v in d.items():
+            if any(w in k.lower() for w in ("price", "star", "resale", "cost", "amount")):
+                if isinstance(v, (int, float)) and v > 0:
+                    return int(v)
+                if isinstance(v, dict):
+                    for sk, sv in v.items():
+                        if isinstance(sv, (int, float)) and sv > 0:
+                            return int(sv)
+    except Exception:
+        pass
     return 0
 
 def passes_filters(g):
@@ -178,8 +196,10 @@ async def refresh_gift_ids():
         log.warning("GetStarGifts: %s", e)
     return gift_cache
 
+sample_logged = False
+
 async def scan():
-    global rr_index, adaptive_delay
+    global rr_index, adaptive_delay, sample_logged
     ids = await refresh_gift_ids()
     if not ids:
         return 0
@@ -195,6 +215,12 @@ async def scan():
             gifts = getattr(res, "gifts", None) or []
             min_found = min((price_of(x) for x in gifts if price_of(x) > 0), default=None)
             log.info("فحص gift_id=%s | معروض=%s | أقل سعر=%s", gid, len(gifts), min_found)
+
+            if gifts and min_found is None and not sample_logged:
+                sample_logged = True
+                sample_data = gifts[0].to_dict() if hasattr(gifts[0], "to_dict") else vars(gifts[0])
+                log.info("SAMPLE_GIFT: %s", sample_data)
+
             adaptive_delay = max(INTERVAL, adaptive_delay * 0.8)
             for g in gifts:
                 if sent >= 5:
