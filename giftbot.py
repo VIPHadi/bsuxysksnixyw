@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v4.8 — مراقبة هدايا معروضة بالنجوم فقط + نشر في قناة + تحكم بالأسعار
+giftbot.py v4.9 — مراقبة هدايا معروضة بالنجوم فقط + نشر في قناة + تحكم بالأسعار
 Secrets: SESSION | OWNER | BOT_TOKEN | CHAT_ID | CHANNEL_ID
 """
 import asyncio
@@ -162,15 +162,22 @@ def attrs_of(g):
     return out
 
 
-def price_of(g):
-    # إذا الهدية معروضة بالتون، نتجاهلها كلها (حتى لو فيه تعادل بالنجوم)
+def _resell_items(g):
     val = getattr(g, "resell_amount", None) or []
     if not isinstance(val, (list, tuple)):
         val = [val]
-    for it in val:
-        if "ton" in type(it).__name__.lower():
-            return 0
-    for it in val:
+    return val
+
+
+def has_ton(g):
+    # True إذا الهدية معروضة بالتون (ما تقدر تنشرى بالنجوم)
+    return any("ton" in type(it).__name__.lower() for it in _resell_items(g))
+
+
+def price_of(g):
+    if has_ton(g):
+        return 0
+    for it in _resell_items(g):
         amt = getattr(it, "amount", None)
         if isinstance(amt, (int, float)) and not isinstance(amt, bool) and amt > 0:
             return int(amt)
@@ -293,15 +300,16 @@ async def scan():
                 )
             )
             gifts = getattr(res, "gifts", None) or []
-            prices = [price_of(x) for x in gifts if price_of(x) > 0]
-            min_found = min(prices) if prices else None
+            ton_cnt = sum(1 for x in gifts if has_ton(x))
+            star_cnt = sum(1 for x in gifts if price_of(x) > 0)
             in_range = [x for x in gifts if passes_filters(x)]
 
             log.info(
-                "فحص gift_id=%s | معروض=%s | أقل سعر=%s | ضمن النطاق=%s",
+                "فحص gift_id=%s | معروض=%s | بالتون=%s | بالنجوم=%s | ضمن النطاق=%s",
                 gid,
                 len(gifts),
-                min_found,
+                ton_cnt,
+                star_cnt,
                 len(in_range),
             )
 
@@ -562,7 +570,7 @@ async def main():
         await tg.updater.start_polling(allowed_updates=Update.ALL_TYPES)
         await send_to(
             CHAT_ID,
-            "🎁 <b>Gift Bot v4.8 جاهز ويعمل!</b>\n"
+            "🎁 <b>Gift Bot v4.9 جاهز ويعمل!</b>\n"
             "────────────────────\n"
             "أرسل /giftbot لعرض لوحة التحكم والأوامر.",
         )
