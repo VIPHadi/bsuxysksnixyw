@@ -296,9 +296,13 @@ async def scan():
 
             if gifts and not prices and not raw_sample_printed:
                 raw_sample_printed = True
-                sample = gifts[0].to_dict() if hasattr(gifts[0], "to_dict") else vars(gifts[0])
-                clean_keys = {k: v for k, v in sample.items() if not isinstance(v, (bytes, bytearray))}
-                log.info("GIFT_KEYS_SAMPLE: %s", clean_keys)
+                first = gifts[0]
+                keys = list(first.to_dict().keys()) if hasattr(first, "to_dict") else list(vars(first).keys())
+                log.info("GIFT_FIELDS: %s", keys)
+                for k in keys:
+                    kl = k.lower()
+                    if "price" in kl or "star" in kl or "amount" in kl or "resale" in kl:
+                        log.info("FIELD %s = %s", k, str(getattr(first, k, None))[:200])
 
             adaptive_delay = max(INTERVAL, adaptive_delay * 0.85)
             for g in in_range:
