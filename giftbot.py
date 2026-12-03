@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v8.4 — (لوحة تحكم كاملة + تنسيق مختصر)
+giftbot.py v9.0 — إشعارات منفصلة لكل نوع وسعر
 """
 import asyncio
 import json
@@ -28,7 +28,8 @@ CHAT_ID = os.getenv("CHAT_ID", "")
 CHANNEL = os.getenv("CHANNEL_ID", "")
 
 INTERVAL = float(os.getenv("INTERVAL", "2.0"))
-MAX_PER_CYCLE = int(os.getenv("MAX_PER_CYCLE", "3"))
+# رفعنا الحد الأقصى للإرسال لكل دورة ليتمكن من إرسال كل الأنواع
+MAX_PER_CYCLE = int(os.getenv("MAX_PER_CYCLE", "10")) 
 DEDUP_MIN = int(os.getenv("DEDUP_MIN", "30"))
 SEND_GAP = float(os.getenv("SEND_GAP", "2.0"))
 MIN_PRICE = int(os.getenv("MIN_PRICE", "10")) 
@@ -245,13 +246,14 @@ def _prune():
 
 def is_fresh(g):
     _prune()
+    # إذا كانت الهدية رخيصة جداً (أقل من 100 نجمة)، اعتبرها جديدة دائماً
     if price_of(g) < 100:
         return True
     return (id_of(g), num_of(g), price_of(g)) not in seen
 
 def mark_seen(g):
-    if price_of(g) >= 100:
-        seen[(id_of(g), num_of(g), price_of(g))] = time.time()
+    # سجل جميع الهدايا في الذاكرة لمنع التكرار
+    seen[(id_of(g), num_of(g), price_of(g))] = time.time()
 
 client = TelegramClient(
     StringSession(SESSION) if SESSION else StringSession(),
@@ -316,18 +318,25 @@ async def scan():
             )
 
             if fresh:
+                # نقوم بترتيب الهدايا الجديدة من الأرخص للأغلى
                 fresh.sort(key=lambda x: price_of(x))
-                best_gift = fresh[0]
                 
-                mark_seen(best_gift)
-                txt, link = text_of(best_gift)
-                if await publish(txt, link):
-                    sent_this_cycle += 1
-                    log.info(
-                        "✅ تم رصد وإرسال هدية! id=%s رقم=%s بسعر=%s⭐",
-                        id_of(best_gift), num_of(best_gift), price_of(best_gift),
-                    )
-                    await asyncio.sleep(1) 
+                for best_gift in fresh:
+                    if sent_this_cycle >= MAX_PER_CYCLE:
+                        break
+                        
+                    mark_seen(best_gift)
+                    txt, link = text_of(best_gift)
+                    
+                    # إرسال كل هدية برسالة منفصلة
+                    if await publish(txt, link):
+                        sent_this_cycle += 1
+                        log.info(
+                            "✅ تم إرسال هدية: %s | id=%s رقم=%s بسعر=%s⭐",
+                            attrs_of(best_gift)['model'], id_of(best_gift), num_of(best_gift), price_of(best_gift),
+                        )
+                        # فاصل زمني بسيط بين كل إشعار وإشعار لتجنب الحظر
+                        await asyncio.sleep(1.5) 
 
             adaptive_delay = max(MIN_DELAY, adaptive_delay * 0.85)
 
@@ -368,6 +377,7 @@ def menu_text():
     live = "🟢 يعمل بنشاط" if (TASK and not TASK.done()) else "🔴 متوقف"
     chan_state = "🟢 مفعّل" if (CFG.get("post_channel") and CHANNEL) else "🔴 معطّل"
     gifts_txt = ", ".join(map(str, CFG["gift_ids"])) if CFG["gift_ids"] else "الكل"
+    models_txt = ", ".join(CFG["models"]) if CFG["models"] else "الكل"
     return (
         "╭──────────────────────╮\n"
         "│   🎁 <b>GIFT BOT — لوحة التحكم</b>   │\n"
@@ -376,6 +386,7 @@ def menu_text():
         f"├ الحالة: <b>{live}</b>\n"
         f"├ النطاق السعري: <code>{CFG['min_price']}</code> – <code>{CFG['max_price']}</code> ⭐\n"
         f"├ الهدايا المحددة: <b>{gifts_txt}</b>\n"
+        f"├ الموديلات المحددة: <b>{models_txt}</b>\n"
         f"├ الفاصل الأدنى: <code>{MIN_DELAY:.1f}s</code>\n"
         f"└ القناة (<code>{CHANNEL or 'غير مربوطة'}</code>): <b>{chan_state}</b>\n\n"
         "🛠 <b>أوامر التحكم:</b>\n"
@@ -383,7 +394,7 @@ def menu_text():
         "• /maxprice <code>5000</code> — تحديد أعلى سعر\n"
         "• /price <code>50-5000</code> — تحديد النطاق كامل\n"
         "• /only <code>123,456</code> — مراقبة هدايا محددة (<code>0</code> = الكل)\n"
-        "• /model <code>happy</code> — فلترة حسب الموديل (<code>0</code> = الكل)\n"
+        "• /model <code>happy,Vice Cream</code> — فلترة حسب الموديل (<code>0</code> = الكل)\n"
         "• /chan <code>on|off</code> — تفعيل أو تعطيل النشر في القناة\n"
         "• /speed <code>5</code> — ضبط الفاصل الزمني\n"
         "• /on  |  /off  |  /status"
@@ -394,7 +405,6 @@ async def c_menu(u: Update, c: ContextTypes.DEFAULT_TYPE):
         return await u.message.reply_text("⛔️ عذراً، هذا البوت مخصص للمالك فقط.")
     await u.message.reply_text(menu_text(), parse_mode="HTML")
 
-# ربط أوامر لوحة التحكم
 async def c_min(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u): return
     try:
@@ -443,12 +453,15 @@ async def c_only(u: Update, c: ContextTypes.DEFAULT_TYPE):
 async def c_model(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u): return
     if not c.args:
-        return await u.message.reply_text("⚠️ الصيغة: <code>/model happy</code>", parse_mode="HTML")
-    v = c.args[0]
-    CFG["models"] = [] if v == "0" else [v]
+        return await u.message.reply_text("⚠️ الصيغة: <code>/model happy,Vice Cream</code>", parse_mode="HTML")
+    raw = " ".join(c.args)
+    if raw == "0":
+        CFG["models"] = []
+    else:
+        CFG["models"] = [m.strip() for m in raw.split(",") if m.strip()]
     save_cfg(CFG)
     txt = ", ".join(CFG["models"]) if CFG["models"] else "الكل"
-    await u.message.reply_text(f"✅ فلتر الموديل: <b>{txt}</b>", parse_mode="HTML")
+    await u.message.reply_text(f"✅ فلتر الموديلات: <b>{txt}</b>", parse_mode="HTML")
 
 async def c_chan(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u): return
@@ -530,7 +543,6 @@ async def main():
     TASK = asyncio.create_task(loop())
 
     if tg:
-        # ربط الأوامر بالدوال الصحيحة
         tg.add_handler(CommandHandler("start", c_menu))
         tg.add_handler(CommandHandler("giftbot", c_menu))
         tg.add_handler(CommandHandler("minprice", c_min))
@@ -551,7 +563,7 @@ async def main():
         
         await send_to(
             CHAT_ID,
-            "🎁 <b>Gift Bot v8.4 جاهز ويعمل!</b>\n"
+            "🎁 <b>Gift Bot v9.0 جاهز ويعمل!</b>\n"
             "────────────────────\n"
             "أرسل /giftbot لعرض لوحة التحكم.",
         )
