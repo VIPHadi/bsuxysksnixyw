@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v6.0 — الصياد الذكي (نجوم فقط + تخطي StarsTonAmount)
+giftbot.py v7.0 — الرادار النقي (جلب الهدايا المعروضة بالنجوم فقط)
 """
 import asyncio
 import json
@@ -28,7 +28,6 @@ CHAT_ID = os.getenv("CHAT_ID", "")
 CHANNEL = os.getenv("CHANNEL_ID", "")
 
 INTERVAL = float(os.getenv("INTERVAL", "2.0"))
-SCAN_PER_CYCLE = int(os.getenv("SCAN_PER_CYCLE", "50"))
 MAX_PER_CYCLE = int(os.getenv("MAX_PER_CYCLE", "3"))
 DEDUP_MIN = int(os.getenv("DEDUP_MIN", "30"))
 SEND_GAP = float(os.getenv("SEND_GAP", "2.0"))
@@ -163,16 +162,13 @@ def _resell_items(g):
     return val
 
 def price_of(g):
-    """استخراج سعر النجوم فقط وتجاهل التون"""
+    # بما أننا نستخدم فلتر النجوم في تيليجرام، فالسعر سيكون بالنجوم مباشرة
     for it in _resell_items(g):
         t_name = type(it).__name__
-        
-        # إذا كان السعر من نوع StarsAmount (نجوم حقيقية)
         if t_name == "StarsAmount":
             amt = getattr(it, "amount", 0)
             if isinstance(amt, (int, float)) and not isinstance(amt, bool) and amt > 0:
                 return int(amt)
-                
     return 0
 
 def id_of(g):
@@ -279,24 +275,24 @@ async def scan():
             break
             
         try:
+            # التغيير الجوهري هنا: استخدام stars_only=True
             res = await client(
                 functions.payments.GetResaleStarGiftsRequest(
                     gift_id=gid,
                     sort_by_price=True,
                     offset="",
                     limit=50,
+                    stars_only=True, # <--- هذا هو السر
                 )
             )
             gifts = getattr(res, "gifts", None) or []
             
-            ton_cnt = sum(1 for x in gifts if any("ton" in type(it).__name__.lower() for it in _resell_items(x)))
-            star_cnt = sum(1 for x in gifts if price_of(x) > 0)
             in_range = [x for x in gifts if passes_filters(x)]
             fresh = [x for x in in_range if is_fresh(x)]
 
             log.info(
-                "فحص gift_id=%s | معروض=%s | بالتون=%s | بالنجوم=%s | ضمن النطاق=%s | جديد=%s",
-                gid, len(gifts), ton_cnt, star_cnt, len(in_range), len(fresh),
+                "فحص gift_id=%s | معروض بالنجوم=%s | ضمن النطاق=%s | جديد=%s",
+                gid, len(gifts), len(in_range), len(fresh),
             )
 
             if fresh:
@@ -307,7 +303,7 @@ async def scan():
                 if await publish(text_of(best_gift)):
                     sent_this_cycle += 1
                     log.info(
-                        "✅ تم رصد وإرسال هدية فوراً! id=%s رقم=%s بسعر=%s⭐",
+                        "✅ تم رصد وإرسال إشعار هدية فوراً! id=%s رقم=%s بسعر=%s⭐",
                         id_of(best_gift), num_of(best_gift), price_of(best_gift),
                     )
                     await asyncio.sleep(1) 
@@ -541,7 +537,7 @@ async def main():
         await tg.updater.start_polling(allowed_updates=Update.ALL_TYPES)
         await send_to(
             CHAT_ID,
-            "🎁 <b>Gift Bot v6.0 جاهز ويعمل!</b>\n"
+            "🎁 <b>Gift Bot v7.0 (الرادار النقي) جاهز ويعمل!</b>\n"
             "────────────────────\n"
             "أرسل /giftbot لعرض لوحة التحكم والأوامر.",
         )
