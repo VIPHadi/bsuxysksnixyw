@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v5.4 — صياد الهدايا الرخيصة بالنجوم فقط (تجاهل التون)
-Secrets: SESSION | OWNER | BOT_TOKEN | CHAT_ID | CHANNEL_ID
+giftbot.py v5.5 — الصياد الشامل (نجوم فقط + طباعة السعر الخام للتشخيص)
 """
 import asyncio
 import json
@@ -170,18 +169,19 @@ def has_ton(g):
     return False
 
 def price_of(g):
-    # التأكد من عدم وجود TON إطلاقاً
-    for it in _resell_items(g):
-        if "ton" in type(it).__name__.lower():
-            return 0  # إذا وجد TON، نرفض الهدية فوراً
-            
-    # إذا لم يوجد TON، نبحث عن النجوم
+    # 1. البحث عن نجوم فقط
     for it in _resell_items(g):
         t_name = type(it).__name__.lower()
         if "star" in t_name:
             amt = getattr(it, "amount", 0)
             if isinstance(amt, (int, float)) and not isinstance(amt, bool) and amt > 0:
                 return int(amt)
+    
+    # 2. إذا لم نجد نجوم، نتأكد إذا كانت الهدية معروضة بالتون (نرجع 0)
+    for it in _resell_items(g):
+        if "ton" in type(it).__name__.lower():
+            return 0
+            
     return 0
 
 def id_of(g):
@@ -297,6 +297,12 @@ async def scan():
                 )
             )
             gifts = getattr(res, "gifts", None) or []
+            
+            # سطر التشخيص: طباعة السعر الخام لأول هدية فقط
+            if gifts and gifts[0]:
+                raw_price = getattr(gifts[0], "resell_amount", "غير موجود")
+                log.info("🔍 التشخيص - السعر الخام لأول هدية: %s", raw_price)
+
             ton_cnt = sum(1 for x in gifts if has_ton(x))
             star_cnt = sum(1 for x in gifts if price_of(x) > 0)
             in_range = [x for x in gifts if passes_filters(x)]
@@ -549,7 +555,7 @@ async def main():
         await tg.updater.start_polling(allowed_updates=Update.ALL_TYPES)
         await send_to(
             CHAT_ID,
-            "🎁 <b>Gift Bot v5.4 جاهز ويعمل!</b>\n"
+            "🎁 <b>Gift Bot v5.5 جاهز ويعمل!</b>\n"
             "────────────────────\n"
             "أرسل /giftbot لعرض لوحة التحكم والأوامر.",
         )
