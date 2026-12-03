@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v4.3 — مراقبة هدايا + نشر في قناة + تحكم كامل بالأسعار
+giftbot.py v4.4 — مراقبة هدايا + نشر في قناة + تحكم كامل بالأسعار
 Secrets: SESSION | OWNER | BOT_TOKEN | CHAT_ID | CHANNEL_ID
 """
 import asyncio, os, sys, json, time, logging
@@ -22,8 +22,8 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 CHAT_ID   = os.getenv("CHAT_ID", "")
 CHANNEL   = os.getenv("CHANNEL_ID", "")
 
-INTERVAL       = float(os.getenv("INTERVAL", "3.0"))
-SCAN_PER_CYCLE = int(os.getenv("SCAN_PER_CYCLE", "5"))
+INTERVAL       = float(os.getenv("INTERVAL", "2.0"))
+SCAN_PER_CYCLE = int(os.getenv("SCAN_PER_CYCLE", "10"))
 DEDUP_MIN      = int(os.getenv("DEDUP_MIN", "30"))
 
 logging.basicConfig(level=logging.INFO,
@@ -71,84 +71,104 @@ async def send_to(chat, text):
     if _http is None or _http.closed:
         _http = aiohttp.ClientSession()
     try:
-        async with _http.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-                              json={"chat_id": chat, "text": text,
-                                    "parse_mode": "HTML",
-                                    "disable_web_page_preview": True},
-                              timeout=aiohttp.ClientTimeout(total=10)) as r:
+        async with _http.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+            json={
+                "chat_id": chat,
+                "text": text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            },
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as r:
+            body = await r.text()
             if r.status != 200:
-                log.warning("send %s: %s", chat, (await r.text())[:200])
-            return r.status == 200
+                log.warning("فشل الإرسال إلى %s (%s): %s", chat, r.status, body[:200])
+                return False
+            log.info("تم الإرسال بنجاح إلى %s", chat)
+            return True
     except Exception as e:
-        log.warning("send_to: %s", e)
+        log.warning("خطأ إرسال إلى %s: %s", chat, e)
         return False
 
 async def publish(text):
-    ok = False
+    """يرسل للمالك وللقناة معاً لضمان السرعة وعدم حجب أحدهما للآخر"""
+    tasks = []
+    targets = []
     if CHAT_ID:
-        ok = await send_to(CHAT_ID, text)
-    if CHANNEL and CFG["post_channel"]:
-        await send_to(CHANNEL, text)
-    return ok
+        targets.append(("BOT/DM", CHAT_ID))
+        tasks.append(send_to(CHAT_ID, text))
+    if CHANNEL and CFG.get("post_channel", True):
+        targets.append(("CHANNEL", CHANNEL))
+        tasks.append(send_to(CHANNEL, text))
+    if not tasks:
+        log.warning("لا يوجد CHAT_ID ولا CHANNEL مفعل للإرسال!")
+        return False
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    ok_any = False
+    for (label, target), res in zip(targets, results):
+        if res is True:
+            ok_any = True
+        else:
+            log.warning("تحقق من الوجهة [%s] (%s): %s", label, target, res)
+    return ok_any
 
 def attrs_of(g):
     out = {"model": "", "backdrop": "", "symbol": ""}
     for a in (getattr(g, "attributes", None) or []):
         if isinstance(a, types.StarGiftAttributeModel):
-            out["model"] = a.name
+            out["model"] = getattr(a, "name", "") or ""
         elif isinstance(a, types.StarGiftAttributeBackdrop):
-            out["backdrop"] = a.name
+            out["backdrop"] = getattr(a, "name", "") or ""
         elif isinstance(a, types.StarGiftAttributePattern):
-            out["symbol"] = a.name
+            out["symbol"] = getattr(a, "name", "") or ""
     return out
 
 def price_of(g):
-    for attr in ("price", "resale_stars", "stars", "sell_price", "resale_price", "amount"):
+    """يستخرج سعر إعادة البيع بالنجوم بدقة"""
+    for attr in ("price", "resale_stars", "stars", "sell_price"):
         val = getattr(g, attr, None)
-        if isinstance(val, (int, float)) and val > 0:
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
             return int(val)
         if val is not None:
-            for sub in ("stars", "amount", "value", "price"):
+            for sub in ("stars", "amount", "value"):
                 sval = getattr(val, sub, None)
-                if isinstance(sval, (int, float)) and sval > 0:
+                if isinstance(sval, (int, float)) and not isinstance(sval, bool) and sval > 0:
                     return int(sval)
-
-    try:
-        d = g.to_dict() if hasattr(g, "to_dict") else vars(g)
-        for k, v in d.items():
-            if any(w in k.lower() for w in ("price", "star", "resale", "cost", "amount")):
-                if isinstance(v, (int, float)) and v > 0:
-                    return int(v)
-                if isinstance(v, dict):
-                    for sk, sv in v.items():
-                        if isinstance(sv, (int, float)) and sv > 0:
-                            return int(sv)
-    except Exception:
-        pass
     return 0
 
+def id_of(g):
+    val = getattr(g, "id", None)
+    if val is None:
+        val = getattr(g, "gift_id", 0)
+    return int(val or 0)
+
+def num_of(g):
+    val = getattr(g, "num", None)
+    return int(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else 0
+
 def passes_filters(g):
-    gid = getattr(g, "id", getattr(g, "gift_id", 0))
+    gid = id_of(g)
     price = price_of(g)
     if not gid or price <= 0:
         return False
-    if price < CFG["min_price"] or price > CFG["max_price"]:
+    if price < int(CFG["min_price"]) or price > int(CFG["max_price"]):
         return False
     if CFG["gift_ids"] and gid not in [int(x) for x in CFG["gift_ids"]]:
         return False
     a = attrs_of(g)
     for key, ck in (("model", "models"), ("backdrop", "backdrops"),
                     ("symbol", "symbols")):
-        wanted = [x.lower() for x in (CFG.get(ck) or [])]
-        if wanted and a[key].lower() not in wanted:
+        wanted = [str(x).strip().lower() for x in (CFG.get(ck) or []) if str(x).strip()]
+        if wanted and a[key].strip().lower() not in wanted:
             return False
     return True
 
 def text_of(g):
     a = attrs_of(g)
-    gid = getattr(g, "id", getattr(g, "gift_id", 0))
+    gid = id_of(g)
     price = price_of(g)
-    num = getattr(g, "num", "")
+    num = num_of(g)
     return (
         f"✨ <b>فرصة هدية مميزة!</b> ✨\n"
         f"────────────────────\n"
@@ -163,10 +183,13 @@ def text_of(g):
 
 seen = {}
 def is_new(g):
-    key = (getattr(g, "id", 0), getattr(g, "num", 0))
+    gid = id_of(g)
+    num = num_of(g)
+    price = price_of(g)
+    key = (gid, num, price)
     now = time.time()
     for k in list(seen):
-        if now - seen[k] > CFG["dedup_min"] * 60:
+        if now - seen[k] > int(CFG["dedup_min"]) * 60:
             seen.pop(k)
     if key in seen:
         return False
@@ -178,15 +201,16 @@ client = TelegramClient(StringSession(SESSION) if SESSION else StringSession(),
 
 rr_index, gift_cache, cache_time = 0, [], 0
 adaptive_delay = INTERVAL
+raw_sample_printed = False
 
 async def refresh_gift_ids():
     global gift_cache, cache_time
-    if time.time() - cache_time < 600 and gift_cache:
+    if time.time() - cache_time < 300 and gift_cache:
         return gift_cache
     try:
         res = await client(functions.payments.GetStarGiftsRequest(hash=0))
-        ids = [g.id for g in (getattr(res, "gifts", None) or []) if getattr(g, "id", 0)]
-        wanted = [int(x) for x in CFG["gift_ids"] or []]
+        ids = [int(g.id) for g in (getattr(res, "gifts", None) or []) if getattr(g, "id", 0)]
+        wanted = [int(x) for x in (CFG.get("gift_ids") or [])]
         gift_cache = [i for i in ids if not wanted or i in wanted]
         cache_time = time.time()
         log.info("الهدايا المتاحة للفحص: %s", len(gift_cache))
@@ -196,47 +220,48 @@ async def refresh_gift_ids():
         log.warning("GetStarGifts: %s", e)
     return gift_cache
 
-sample_logged = False
-
 async def scan():
-    global rr_index, adaptive_delay, sample_logged
+    global rr_index, adaptive_delay, raw_sample_printed
     ids = await refresh_gift_ids()
     if not ids:
         return 0
     sent = 0
-    checked = 0
     for _ in range(min(SCAN_PER_CYCLE, len(ids))):
         gid = ids[rr_index % len(ids)]
         rr_index += 1
-        checked += 1
         try:
             res = await client(functions.payments.GetResaleStarGiftsRequest(
-                gift_id=gid, sort_by_price=True, offset="", limit=30))
+                gift_id=gid, sort_by_price=True, offset="", limit=50))
             gifts = getattr(res, "gifts", None) or []
-            min_found = min((price_of(x) for x in gifts if price_of(x) > 0), default=None)
-            log.info("فحص gift_id=%s | معروض=%s | أقل سعر=%s", gid, len(gifts), min_found)
+            prices = [price_of(x) for x in gifts if price_of(x) > 0]
+            min_found = min(prices) if prices else None
+            in_range = [x for x in gifts if passes_filters(x)]
 
-            if gifts and min_found is None and not sample_logged:
-                sample_logged = True
-                sample_data = gifts[0].to_dict() if hasattr(gifts[0], "to_dict") else vars(gifts[0])
-                log.info("SAMPLE_GIFT: %s", sample_data)
+            log.info("فحص gift_id=%s | معروض=%s | أقل سعر=%s | ضمن النطاق=%s",
+                     gid, len(gifts), min_found, len(in_range))
 
-            adaptive_delay = max(INTERVAL, adaptive_delay * 0.8)
-            for g in gifts:
+            if gifts and not prices and not raw_sample_printed:
+                raw_sample_printed = True
+                sample = gifts[0].to_dict() if hasattr(gifts[0], "to_dict") else vars(gifts[0])
+                log.info("RAW_GIFT_SAMPLE: %s", sample)
+
+            adaptive_delay = max(INTERVAL, adaptive_delay * 0.85)
+            for g in in_range:
                 if sent >= 5:
                     break
-                if passes_filters(g) and is_new(g):
+                if is_new(g):
                     if await publish(text_of(g)):
                         sent += 1
-                        log.info("CHEAP %s @ %s⭐", getattr(g, "id", 0), price_of(g))
+                        log.info("تم رصد وإرسال هدية id=%s رقم=%s بسعر=%s⭐",
+                                 id_of(g), num_of(g), price_of(g))
         except FloodWaitError as e:
             wait = e.seconds + 2
-            adaptive_delay = min(max(adaptive_delay * 2, wait), 300)
-            log.warning("FloodWait %ss → %.0fs", e.seconds, adaptive_delay)
+            adaptive_delay = min(max(adaptive_delay * 2, wait), 180)
+            log.warning("FloodWait %ss → الفاصل %.0fs", e.seconds, adaptive_delay)
             await asyncio.sleep(wait)
             break
         except Exception as e:
-            log.warning("resale %s: %s", gid, e)
+            log.warning("خطأ فحص resale %s: %s", gid, e)
     return sent
 
 TASK = None
@@ -250,16 +275,16 @@ async def loop():
             await scan()
         except Exception as e:
             log.warning("loop: %s", e)
-        await asyncio.sleep(max(1.0, adaptive_delay - (time.time() - t)))
+        await asyncio.sleep(max(0.8, adaptive_delay - (time.time() - t)))
 
 def is_owner(update):
-    return update.effective_user and str(update.effective_user.id) == CHAT_ID
+    return update.effective_user and str(update.effective_user.id) == str(CHAT_ID)
 
 tg = Application.builder().token(BOT_TOKEN).build() if BOT_TOKEN else None
 
 def menu_text():
     live = "🟢 يعمل بنشاط" if (TASK and not TASK.done()) else "🔴 متوقف"
-    chan_state = "🟢 مفعّل" if (CFG["post_channel"] and CHANNEL) else "🔴 معطّل"
+    chan_state = "🟢 مفعّل" if (CFG.get("post_channel") and CHANNEL) else "🔴 معطّل"
     gifts_txt = ", ".join(map(str, CFG["gift_ids"])) if CFG["gift_ids"] else "الكل"
     models_txt = ", ".join(CFG["models"]) if CFG["models"] else "الكل"
     return (
@@ -309,7 +334,7 @@ async def c_price(u: Update, c: ContextTypes.DEFAULT_TYPE):
     try:
         a = c.args[0]
         if "-" in a:
-            lo, hi = a.split("-")
+            lo, hi = a.split("-", 1)
             CFG["min_price"], CFG["max_price"] = int(lo), int(hi)
         else:
             CFG["max_price"] = int(a)
@@ -356,13 +381,13 @@ async def c_chan(u: Update, c: ContextTypes.DEFAULT_TYPE):
 async def c_speed(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u): return
     global adaptive_delay
-    adaptive_delay = max(1.0, adaptive_delay / 2)
+    adaptive_delay = max(0.8, adaptive_delay / 2)
     await u.message.reply_text(f"⚡ تم تسريع الفحص — الفاصل الحالي: <code>{adaptive_delay:.1f}s</code>", parse_mode="HTML")
 
 async def c_status(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u): return
     live = TASK and not TASK.done()
-    chan = "🟢" if (CFG["post_channel"] and CHANNEL) else "🔴"
+    chan = "🟢" if (CFG.get("post_channel") and CHANNEL) else "🔴"
     await u.message.reply_text(
         f"📊 <b>حالة البوت:</b> {'🟢 يعمل' if live else '🔴 متوقف'}\n"
         f"💰 <b>السعر:</b> <code>{CFG['min_price']}</code>–<code>{CFG['max_price']}</code> ⭐\n"
@@ -400,7 +425,7 @@ async def main():
         await tg.updater.start_polling(allowed_updates=Update.ALL_TYPES)
         await send_to(
             CHAT_ID,
-            "🎁 <b>Gift Bot جاهز ويعمل!</b>\n"
+            "🎁 <b>Gift Bot v4.4 جاهز ويعمل!</b>\n"
             "────────────────────\n"
             "أرسل /giftbot لعرض لوحة التحكم والأوامر."
         )
