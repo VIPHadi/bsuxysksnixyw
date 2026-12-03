@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v5.2 — صياد الهدايا الرخيصة بالنجوم (Resale) + إشعارات فورية
+giftbot.py v5.3 — صياد الهدايا الرخيصة بالنجوم (إرسال فوري)
 Secrets: SESSION | OWNER | BOT_TOKEN | CHAT_ID | CHANNEL_ID
 """
 import asyncio
@@ -170,7 +170,6 @@ def has_ton(g):
     return False
 
 def price_of(g):
-    # فحص مباشر للنجوم بناءً على تحديثات API الأخيرة
     for it in _resell_items(g):
         t_name = type(it).__name__.lower()
         if "star" in t_name:
@@ -276,10 +275,13 @@ async def scan():
     if not ids:
         return 0
 
-    batch = ids 
-    candidates = []
-
-    for gid in batch:
+    # إرسال فوري بمجرد العثور على الهدية
+    sent_this_cycle = 0
+    
+    for gid in ids:
+        if sent_this_cycle >= MAX_PER_CYCLE:
+            break
+            
         try:
             res = await client(
                 functions.payments.GetResaleStarGiftsRequest(
@@ -301,8 +303,19 @@ async def scan():
             )
 
             if fresh:
+                # ترتيب حسب السعر واختيار الأرخص
                 fresh.sort(key=lambda x: price_of(x))
-                candidates.append(fresh[0])
+                best_gift = fresh[0]
+                
+                mark_seen(best_gift)
+                if await publish(text_of(best_gift)):
+                    sent_this_cycle += 1
+                    log.info(
+                        "✅ تم رصد وإرسال هدية فوراً! id=%s رقم=%s بسعر=%s⭐",
+                        id_of(best_gift), num_of(best_gift), price_of(best_gift),
+                    )
+                    # إضافة تأخير بسيط بين الإرسال والفحص التالي لتجنب الحظر
+                    await asyncio.sleep(1) 
 
             adaptive_delay = max(MIN_DELAY, adaptive_delay * 0.85)
 
@@ -311,23 +324,11 @@ async def scan():
             adaptive_delay = min(max(adaptive_delay * 2, wait), 180)
             log.warning("FloodWait %ss → الفاصل %.0fs", e.seconds, adaptive_delay)
             await asyncio.sleep(wait)
-            break
+            # لا نكسر الحلقة هنا، نكمل الهدايا الأخرى بعد الانتظار
         except Exception as e:
             log.warning("خطأ فحص resale %s: %s", gid, e)
 
-    random.shuffle(candidates)
-    sent = 0
-    for g in candidates[:MAX_PER_CYCLE]:
-        if not is_fresh(g):
-            continue
-        mark_seen(g)
-        if await publish(text_of(g)):
-            sent += 1
-            log.info(
-                "تم رصد وإرسال هدية id=%s رقم=%s بسعر=%s⭐",
-                id_of(g), num_of(g), price_of(g),
-            )
-    return sent
+    return sent_this_cycle
 
 TASK = None
 
@@ -546,7 +547,7 @@ async def main():
         await tg.updater.start_polling(allowed_updates=Update.ALL_TYPES)
         await send_to(
             CHAT_ID,
-            "🎁 <b>Gift Bot v5.2 جاهز ويعمل!</b>\n"
+            "🎁 <b>Gift Bot v5.3 جاهز ويعمل!</b>\n"
             "────────────────────\n"
             "أرسل /giftbot لعرض لوحة التحكم والأوامر.",
         )
