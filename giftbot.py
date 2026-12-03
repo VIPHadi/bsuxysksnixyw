@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v5.1 — صياد الهدايا الرخيصة بالنجوم (Resale) + إشعارات فورية
+giftbot.py v5.2 — صياد الهدايا الرخيصة بالنجوم (Resale) + إشعارات فورية
 Secrets: SESSION | OWNER | BOT_TOKEN | CHAT_ID | CHANNEL_ID
 """
 import asyncio
@@ -29,12 +29,11 @@ CHAT_ID = os.getenv("CHAT_ID", "")
 CHANNEL = os.getenv("CHANNEL_ID", "")
 
 INTERVAL = float(os.getenv("INTERVAL", "2.0"))
-# تم رفع القيمة الافتراضية لفحص عدد أكبر
 SCAN_PER_CYCLE = int(os.getenv("SCAN_PER_CYCLE", "50"))
 MAX_PER_CYCLE = int(os.getenv("MAX_PER_CYCLE", "3"))
 DEDUP_MIN = int(os.getenv("DEDUP_MIN", "30"))
 SEND_GAP = float(os.getenv("SEND_GAP", "2.0"))
-MIN_PRICE = int(os.getenv("MIN_PRICE", "10")) # تم تقليل الحد الأدنى الافتراضي
+MIN_PRICE = int(os.getenv("MIN_PRICE", "10")) 
 MAX_PRICE = int(os.getenv("MAX_PRICE", "5000"))
 
 logging.basicConfig(
@@ -55,7 +54,6 @@ DEFAULT = {
     "post_channel": True,
 }
 
-
 def load_cfg():
     try:
         with open(CONFIG, encoding="utf-8") as f:
@@ -66,14 +64,11 @@ def load_cfg():
     except Exception:
         return dict(DEFAULT)
 
-
 def save_cfg(c):
     with open(CONFIG, "w", encoding="utf-8") as f:
         json.dump(c, f, ensure_ascii=False, indent=2)
 
-
 CFG = load_cfg()
-
 
 def do_login():
     print("\n>>> أدخل رقمك مثل +9647xxxxxxxxx\n")
@@ -90,9 +85,7 @@ def do_login():
         except Exception as e:
             print(f"⚠️ تعذر إرسال السيشن للرسائل المحفوظة: {e}")
 
-
 _http = None
-
 
 async def send_to(chat, text):
     global _http
@@ -121,10 +114,8 @@ async def send_to(chat, text):
         log.warning("خطأ إرسال إلى %s: %s", chat, e)
         return False
 
-
 send_lock = asyncio.Lock()
 last_send_ts = 0.0
-
 
 async def publish(text):
     global last_send_ts
@@ -154,11 +145,8 @@ async def publish(text):
         last_send_ts = time.time()
         return ok_any
 
-
 def attrs_of(g):
-    """استخراج الخصائص بشكل صحيح لهدايا الـ Resale"""
     out = {"model": "", "backdrop": "", "symbol": ""}
-    # في هدايا Resale، الخصائص قد تكون داخل g.gift أو g مباشرة
     gift_obj = getattr(g, "gift", g) 
     for a in (getattr(gift_obj, "attributes", None) or []):
         if isinstance(a, types.StarGiftAttributeModel):
@@ -169,28 +157,27 @@ def attrs_of(g):
             out["symbol"] = getattr(a, "name", "") or ""
     return out
 
-
 def _resell_items(g):
     val = getattr(g, "resell_amount", None) or []
     if not isinstance(val, (list, tuple)):
         val = [val]
     return val
 
-
 def has_ton(g):
-    return any("ton" in type(it).__name__.lower() for it in _resell_items(g))
-
+    for it in _resell_items(g):
+        if "ton" in type(it).__name__.lower():
+            return True
+    return False
 
 def price_of(g):
-    # الهدية المعروضة بالتون ما تنحسب أبداً
-    if has_ton(g):
-        return 0
+    # فحص مباشر للنجوم بناءً على تحديثات API الأخيرة
     for it in _resell_items(g):
-        amt = getattr(it, "amount", None)
-        if isinstance(amt, (int, float)) and not isinstance(amt, bool) and amt > 0:
-            return int(amt)
+        t_name = type(it).__name__.lower()
+        if "star" in t_name:
+            amt = getattr(it, "amount", 0)
+            if isinstance(amt, (int, float)) and not isinstance(amt, bool) and amt > 0:
+                return int(amt)
     return 0
-
 
 def id_of(g):
     val = getattr(g, "id", None)
@@ -198,11 +185,9 @@ def id_of(g):
         val = getattr(g, "gift_id", 0)
     return int(val or 0)
 
-
 def num_of(g):
     val = getattr(g, "num", None)
     return int(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else 0
-
 
 def passes_filters(g):
     gid = id_of(g)
@@ -220,14 +205,12 @@ def passes_filters(g):
             return False
     return True
 
-
 def text_of(g):
     a = attrs_of(g)
     gid = id_of(g)
     price = price_of(g)
     num = num_of(g)
     slug = getattr(g, "slug", "") or ""
-    # الرابط المباشر لفتح الهدية داخل التطبيق
     link = f"https://t.me/nft/{slug}" if slug else ""
     return (
         "✨ <b>فرصة هدية مميزة!</b> ✨\n"
@@ -242,9 +225,7 @@ def text_of(g):
         "⚡ <i>سارع بالشراء قبل نفاد العرض!</i>"
     )
 
-
 seen = {}
-
 
 def _prune():
     now = time.time()
@@ -252,20 +233,15 @@ def _prune():
         if now - seen[k] > int(CFG["dedup_min"]) * 60:
             seen.pop(k)
 
-
 def is_fresh(g):
     _prune()
-    # إذا كانت الهدية رخيصة جداً (أقل من 100 نجمة)، اعتبرها جديدة دائماً ولا تتجاهلها
     if price_of(g) < 100:
         return True
     return (id_of(g), num_of(g), price_of(g)) not in seen
 
-
 def mark_seen(g):
-    # لا نسجل الهدايا الرخيصة جداً في الذاكرة حتى لا نمنع إرسالها مرة أخرى
     if price_of(g) >= 100:
         seen[(id_of(g), num_of(g), price_of(g))] = time.time()
-
 
 client = TelegramClient(
     StringSession(SESSION) if SESSION else StringSession(),
@@ -276,7 +252,6 @@ client = TelegramClient(
 gift_cache, cache_time = [], 0
 MIN_DELAY = INTERVAL
 adaptive_delay = INTERVAL
-
 
 async def refresh_gift_ids():
     global gift_cache, cache_time
@@ -295,14 +270,12 @@ async def refresh_gift_ids():
         log.warning("GetStarGifts: %s", e)
     return gift_cache
 
-
 async def scan():
     global adaptive_delay
     ids = await refresh_gift_ids()
     if not ids:
         return 0
 
-    # فحص جميع الهدايا بدلاً من عينة عشوائية
     batch = ids 
     candidates = []
 
@@ -327,9 +300,7 @@ async def scan():
                 gid, len(gifts), ton_cnt, star_cnt, len(in_range), len(fresh),
             )
 
-            # من كل هدية نختار الأرخص فقط
             if fresh:
-                # ترتيب المرشحين حسب السعر تصاعدياً واختيار الأرخص
                 fresh.sort(key=lambda x: price_of(x))
                 candidates.append(fresh[0])
 
@@ -344,7 +315,6 @@ async def scan():
         except Exception as e:
             log.warning("خطأ فحص resale %s: %s", gid, e)
 
-    # ترتيب عشوائي للمرشحين، وإرسال حد أقصى MAX_PER_CYCLE
     random.shuffle(candidates)
     sent = 0
     for g in candidates[:MAX_PER_CYCLE]:
@@ -359,9 +329,7 @@ async def scan():
             )
     return sent
 
-
 TASK = None
-
 
 async def loop():
     log.info(
@@ -379,13 +347,10 @@ async def loop():
             log.warning("loop: %s", e)
         await asyncio.sleep(max(0.8, adaptive_delay - (time.time() - t)))
 
-
 def is_owner(update):
     return update.effective_user and str(update.effective_user.id) == str(CHAT_ID)
 
-
 tg = Application.builder().token(BOT_TOKEN).build() if BOT_TOKEN else None
-
 
 def menu_text():
     live = "🟢 يعمل بنشاط" if (TASK and not TASK.done()) else "🔴 متوقف"
@@ -415,12 +380,10 @@ def menu_text():
         "• /on  |  /off  |  /status"
     )
 
-
 async def c_menu(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u):
         return await u.message.reply_text("⛔️ عذراً، هذا البوت مخصص للمالك فقط.")
     await u.message.reply_text(menu_text(), parse_mode="HTML")
-
 
 async def c_min(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u):
@@ -435,7 +398,6 @@ async def c_min(u: Update, c: ContextTypes.DEFAULT_TYPE):
     except Exception:
         await u.message.reply_text("⚠️ الصيغة الصحيحة: <code>/minprice 50</code>", parse_mode="HTML")
 
-
 async def c_max(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u):
         return
@@ -448,7 +410,6 @@ async def c_max(u: Update, c: ContextTypes.DEFAULT_TYPE):
         )
     except Exception:
         await u.message.reply_text("⚠️ الصيغة الصحيحة: <code>/maxprice 5000</code>", parse_mode="HTML")
-
 
 async def c_price(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u):
@@ -468,7 +429,6 @@ async def c_price(u: Update, c: ContextTypes.DEFAULT_TYPE):
     except Exception:
         await u.message.reply_text("⚠️ الصيغة الصحيحة: <code>/price 50-5000</code>", parse_mode="HTML")
 
-
 async def c_only(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u):
         return
@@ -486,7 +446,6 @@ async def c_only(u: Update, c: ContextTypes.DEFAULT_TYPE):
             parse_mode="HTML",
         )
 
-
 async def c_model(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u):
         return
@@ -497,7 +456,6 @@ async def c_model(u: Update, c: ContextTypes.DEFAULT_TYPE):
     save_cfg(CFG)
     txt = ", ".join(CFG["models"]) if CFG["models"] else "الكل"
     await u.message.reply_text(f"✅ فلتر الموديل: <b>{txt}</b>", parse_mode="HTML")
-
 
 async def c_chan(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u):
@@ -511,7 +469,6 @@ async def c_chan(u: Update, c: ContextTypes.DEFAULT_TYPE):
     save_cfg(CFG)
     state = "🟢 مفعّل" if CFG["post_channel"] else "🔴 معطّل"
     await u.message.reply_text(f"📢 النشر في القناة: <b>{state}</b>", parse_mode="HTML")
-
 
 async def c_speed(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u):
@@ -532,7 +489,6 @@ async def c_speed(u: Update, c: ContextTypes.DEFAULT_TYPE):
         parse_mode="HTML",
     )
 
-
 async def c_status(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u):
         return
@@ -545,7 +501,6 @@ async def c_status(u: Update, c: ContextTypes.DEFAULT_TYPE):
         parse_mode="HTML",
     )
 
-
 async def c_off(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u):
         return
@@ -555,7 +510,6 @@ async def c_off(u: Update, c: ContextTypes.DEFAULT_TYPE):
         TASK = None
     await u.message.reply_text("⏹ تم إيقاف المراقبة مؤقتاً.", parse_mode="HTML")
 
-
 async def c_on(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u):
         return
@@ -564,7 +518,6 @@ async def c_on(u: Update, c: ContextTypes.DEFAULT_TYPE):
         return await u.message.reply_text("🟢 البوت يعمل مسبقاً.", parse_mode="HTML")
     TASK = asyncio.create_task(loop())
     await u.message.reply_text("🟢 تم تشغيل المراقبة بنجاح!", parse_mode="HTML")
-
 
 async def main():
     global TASK
@@ -593,7 +546,7 @@ async def main():
         await tg.updater.start_polling(allowed_updates=Update.ALL_TYPES)
         await send_to(
             CHAT_ID,
-            "🎁 <b>Gift Bot v5.1 جاهز ويعمل!</b>\n"
+            "🎁 <b>Gift Bot v5.2 جاهز ويعمل!</b>\n"
             "────────────────────\n"
             "أرسل /giftbot لعرض لوحة التحكم والأوامر.",
         )
@@ -607,7 +560,6 @@ async def main():
             await tg.shutdown()
         if _http and not _http.closed:
             await _http.close()
-
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "login":
