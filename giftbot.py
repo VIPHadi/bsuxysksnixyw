@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v4.6 — مراقبة هدايا + نشر في قناة + تحكم كامل بالأسعار
+giftbot.py v4.7 — مراقبة هدايا + نشر في قناة + تحكم كامل بالأسعار
 Secrets: SESSION | OWNER | BOT_TOKEN | CHAT_ID | CHANNEL_ID
 """
 import asyncio
@@ -30,6 +30,7 @@ CHANNEL = os.getenv("CHANNEL_ID", "")
 INTERVAL = float(os.getenv("INTERVAL", "2.0"))
 SCAN_PER_CYCLE = int(os.getenv("SCAN_PER_CYCLE", "10"))
 DEDUP_MIN = int(os.getenv("DEDUP_MIN", "30"))
+SEND_GAP = float(os.getenv("SEND_GAP", "2.0"))
 
 logging.basicConfig(
     level=logging.INFO,
@@ -116,26 +117,37 @@ async def send_to(chat, text):
         return False
 
 
+send_lock = asyncio.Lock()
+last_send_ts = 0.0
+
+
 async def publish(text):
-    tasks = []
-    targets = []
-    if CHAT_ID:
-        targets.append(("BOT/DM", CHAT_ID))
-        tasks.append(send_to(CHAT_ID, text))
-    if CHANNEL and CFG.get("post_channel", True):
-        targets.append(("CHANNEL", CHANNEL))
-        tasks.append(send_to(CHANNEL, text))
-    if not tasks:
-        log.warning("لا يوجد CHAT_ID ولا CHANNEL مفعل للإرسال!")
-        return False
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    ok_any = False
-    for (label, target), res in zip(targets, results):
-        if res is True:
-            ok_any = True
-        else:
-            log.warning("تحقق من الوجهة [%s] (%s): %s", label, target, res)
-    return ok_any
+    global last_send_ts
+    async with send_lock:
+        wait = SEND_GAP - (time.time() - last_send_ts)
+        if wait > 0:
+            await asyncio.sleep(wait)
+
+        tasks = []
+        targets = []
+        if CHAT_ID:
+            targets.append(("BOT/DM", CHAT_ID))
+            tasks.append(send_to(CHAT_ID, text))
+        if CHANNEL and CFG.get("post_channel", True):
+            targets.append(("CHANNEL", CHANNEL))
+            tasks.append(send_to(CHANNEL, text))
+        if not tasks:
+            log.warning("لا يوجد CHAT_ID ولا CHANNEL مفعل للإرسال!")
+            return False
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        ok_any = False
+        for (label, target), res in zip(targets, results):
+            if res is True:
+                ok_any = True
+            else:
+                log.warning("تحقق من الوجهة [%s] (%s): %s", label, target, res)
+        last_send_ts = time.time()
+        return ok_any
 
 
 def attrs_of(g):
@@ -151,13 +163,12 @@ def attrs_of(g):
 
 
 def price_of(g):
-    # في تيليجرام اسم حقل سعر السوق الثانوي هو resell_amount (قائمة)
+    # سعر السوق الثانوي بالنجوم فقط (نتجاهل أي سعر بالـ TON)
     val = getattr(g, "resell_amount", None) or []
     if not isinstance(val, (list, tuple)):
         val = [val]
     for it in val:
-        # نتجاهل الأسعار بالـ TON ونحسب النجوم فقط
-        if type(it).__name__ == "StarsTonAmount":
+        if "ton" in type(it).__name__.lower():
             continue
         amt = getattr(it, "amount", None)
         if isinstance(amt, (int, float)) and not isinstance(amt, bool) and amt > 0:
@@ -240,6 +251,7 @@ client = TelegramClient(
 )
 
 rr_index, gift_cache, cache_time = 0, [], 0
+MIN_DELAY = INTERVAL
 adaptive_delay = INTERVAL
 raw_sample_printed = False
 
@@ -299,7 +311,7 @@ async def scan():
                 keys = list(first.to_dict().keys()) if hasattr(first, "to_dict") else list(vars(first).keys())
                 log.info("GIFT_FIELDS: %s", keys)
 
-            adaptive_delay = max(INTERVAL, adaptive_delay * 0.85)
+            adaptive_delay = max(MIN_DELAY, adaptive_delay * 0.85)
             for g in in_range:
                 if sent >= 5:
                     break
@@ -364,7 +376,7 @@ def menu_text():
         f"├ النطاق السعري: <code>{CFG['min_price']}</code> – <code>{CFG['max_price']}</code> ⭐\n"
         f"├ الهدايا: <b>{gifts_txt}</b>\n"
         f"├ الموديل: <b>{models_txt}</b>\n"
-        f"├ الفاصل الزمني: <code>{adaptive_delay:.1f}s</code>\n"
+        f"├ الفاصل الأدنى: <code>{MIN_DELAY:.1f}s</code>\n"
         f"└ القناة (<code>{CHANNEL or 'غير مربوطة'}</code>): <b>{chan_state}</b>\n\n"
         "🛠 <b>أوامر التحكم:</b>\n"
         "• /minprice <code>50</code> — تحديد أقل سعر\n"
@@ -373,7 +385,8 @@ def menu_text():
         "• /only <code>123,456</code> — مراقبة هدايا محددة (<code>0</code> = الكل)\n"
         "• /model <code>happy</code> — فلترة حسب الموديل (<code>0</code> = الكل)\n"
         "• /chan <code>on|off</code> — تفعيل أو تعطيل النشر في القناة\n"
-        "• /speed — تسريع وتيرة الفحص\n"
+        "• /speed — تسريع (بدون رقم يقسم الفاصل على 2)\n"
+        "• /speed <code>5</code> — ضبط الفاصل على 5 ثواني\n"
         "• /on  |  /off  |  /status"
     )
 
@@ -478,10 +491,19 @@ async def c_chan(u: Update, c: ContextTypes.DEFAULT_TYPE):
 async def c_speed(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u):
         return
-    global adaptive_delay
-    adaptive_delay = max(0.8, adaptive_delay / 2)
+    global MIN_DELAY, adaptive_delay
+    if c.args:
+        try:
+            MIN_DELAY = max(0.5, float(c.args[0]))
+        except ValueError:
+            return await u.message.reply_text(
+                "⚠️ الصيغة الصحيحة: <code>/speed 5</code>", parse_mode="HTML"
+            )
+    else:
+        MIN_DELAY = max(0.5, MIN_DELAY / 2)
+    adaptive_delay = MIN_DELAY
     await u.message.reply_text(
-        f"⚡ تم تسريع الفحص — الفاصل الحالي: <code>{adaptive_delay:.1f}s</code>",
+        f"⚡ الفاصل الأدنى الحين: <code>{MIN_DELAY:.1f}s</code>",
         parse_mode="HTML",
     )
 
@@ -546,7 +568,7 @@ async def main():
         await tg.updater.start_polling(allowed_updates=Update.ALL_TYPES)
         await send_to(
             CHAT_ID,
-            "🎁 <b>Gift Bot v4.6 جاهز ويعمل!</b>\n"
+            "🎁 <b>Gift Bot v4.7 جاهز ويعمل!</b>\n"
             "────────────────────\n"
             "أرسل /giftbot لعرض لوحة التحكم والأوامر.",
         )
