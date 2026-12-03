@@ -1,52 +1,73 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v4.5 — مراقبة هدايا + نشر في قناة + تحكم كامل بالأسعار
+giftbot.py v4.6 — مراقبة هدايا + نشر في قناة + تحكم كامل بالأسعار
 Secrets: SESSION | OWNER | BOT_TOKEN | CHAT_ID | CHANNEL_ID
 """
-import asyncio, os, sys, json, time, logging
+import asyncio
+import json
+import logging
+import os
+import sys
+import time
 
 import aiohttp
 from telethon import TelegramClient
+from telethon.errors import FloodWaitError
 from telethon.sessions import StringSession
 from telethon.tl import functions, types
-from telethon.errors import FloodWaitError
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
-API_ID    = int(os.getenv("API_ID", "2040"))
-API_HASH  = os.getenv("API_HASH", "b18441a1ff607e10a989891a5462e627")
-SESSION   = os.getenv("SESSION", "")
-OWNER     = os.getenv("OWNER", "")
+API_ID = int(os.getenv("API_ID", "2040"))
+API_HASH = os.getenv("API_HASH", "b18441a1ff607e10a989891a5462e627")
+SESSION = os.getenv("SESSION", "")
+OWNER = os.getenv("OWNER", "")
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
-CHAT_ID   = os.getenv("CHAT_ID", "")
-CHANNEL   = os.getenv("CHANNEL_ID", "")
+CHAT_ID = os.getenv("CHAT_ID", "")
+CHANNEL = os.getenv("CHANNEL_ID", "")
 
-INTERVAL       = float(os.getenv("INTERVAL", "2.0"))
+INTERVAL = float(os.getenv("INTERVAL", "2.0"))
 SCAN_PER_CYCLE = int(os.getenv("SCAN_PER_CYCLE", "10"))
-DEDUP_MIN      = int(os.getenv("DEDUP_MIN", "30"))
+DEDUP_MIN = int(os.getenv("DEDUP_MIN", "30"))
 
-logging.basicConfig(level=logging.INFO,
-                    format="%(asctime)s | %(levelname)s | %(message)s")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s",
+)
 log = logging.getLogger("giftbot")
 
 CONFIG = "config.json"
-DEFAULT = {"min_price": 50, "max_price": 300, "gift_ids": [], "dedup_min": DEDUP_MIN,
-           "models": [], "backdrops": [], "symbols": [], "post_channel": True}
+DEFAULT = {
+    "min_price": 50,
+    "max_price": 300,
+    "gift_ids": [],
+    "dedup_min": DEDUP_MIN,
+    "models": [],
+    "backdrops": [],
+    "symbols": [],
+    "post_channel": True,
+}
+
 
 def load_cfg():
     try:
-        c = json.load(open(CONFIG, encoding="utf-8"))
+        with open(CONFIG, encoding="utf-8") as f:
+            c = json.load(f)
         for k, v in DEFAULT.items():
             c.setdefault(k, v)
         return c
     except Exception:
         return dict(DEFAULT)
 
+
 def save_cfg(c):
-    json.dump(c, open(CONFIG, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    with open(CONFIG, "w", encoding="utf-8") as f:
+        json.dump(c, f, ensure_ascii=False, indent=2)
+
 
 CFG = load_cfg()
+
 
 def do_login():
     print("\n>>> أدخل رقمك مثل +9647xxxxxxxxx\n")
@@ -55,14 +76,17 @@ def do_login():
         print("\n═══════ انسخ السطر ═══════")
         print(s)
         print("══════════════════════════\n")
-        open("SESSION.txt", "w").write(s + "\n")
+        with open("SESSION.txt", "w", encoding="utf-8") as f:
+            f.write(s + "\n")
         try:
             c.send_message("me", f"🔑 **SESSION:**\n`{s}`")
             print("✅ تم إرسال السيشن إلى الرسائل المحفوظة.")
         except Exception as e:
             print(f"⚠️ تعذر إرسال السيشن للرسائل المحفوظة: {e}")
 
+
 _http = None
+
 
 async def send_to(chat, text):
     global _http
@@ -76,4 +100,465 @@ async def send_to(chat, text):
             json={
                 "chat_id": chat,
                 "text": text,
-                "
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            },
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as r:
+            body = await r.text()
+            if r.status != 200:
+                log.warning("فشل الإرسال إلى %s (%s): %s", chat, r.status, body[:200])
+                return False
+            log.info("تم الإرسال بنجاح إلى %s", chat)
+            return True
+    except Exception as e:
+        log.warning("خطأ إرسال إلى %s: %s", chat, e)
+        return False
+
+
+async def publish(text):
+    tasks = []
+    targets = []
+    if CHAT_ID:
+        targets.append(("BOT/DM", CHAT_ID))
+        tasks.append(send_to(CHAT_ID, text))
+    if CHANNEL and CFG.get("post_channel", True):
+        targets.append(("CHANNEL", CHANNEL))
+        tasks.append(send_to(CHANNEL, text))
+    if not tasks:
+        log.warning("لا يوجد CHAT_ID ولا CHANNEL مفعل للإرسال!")
+        return False
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    ok_any = False
+    for (label, target), res in zip(targets, results):
+        if res is True:
+            ok_any = True
+        else:
+            log.warning("تحقق من الوجهة [%s] (%s): %s", label, target, res)
+    return ok_any
+
+
+def attrs_of(g):
+    out = {"model": "", "backdrop": "", "symbol": ""}
+    for a in (getattr(g, "attributes", None) or []):
+        if isinstance(a, types.StarGiftAttributeModel):
+            out["model"] = getattr(a, "name", "") or ""
+        elif isinstance(a, types.StarGiftAttributeBackdrop):
+            out["backdrop"] = getattr(a, "name", "") or ""
+        elif isinstance(a, types.StarGiftAttributePattern):
+            out["symbol"] = getattr(a, "name", "") or ""
+    return out
+
+
+def price_of(g):
+    for attr in ("price", "resale_stars", "stars", "sell_price", "resale_amount"):
+        val = getattr(g, attr, None)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+            return int(val)
+        if val is not None:
+            for sub in ("stars", "amount", "value"):
+                sval = getattr(val, sub, None)
+                if isinstance(sval, (int, float)) and not isinstance(sval, bool) and sval > 0:
+                    return int(sval)
+    return 0
+
+
+def id_of(g):
+    val = getattr(g, "id", None)
+    if val is None:
+        val = getattr(g, "gift_id", 0)
+    return int(val or 0)
+
+
+def num_of(g):
+    val = getattr(g, "num", None)
+    return int(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else 0
+
+
+def passes_filters(g):
+    gid = id_of(g)
+    price = price_of(g)
+    if not gid or price <= 0:
+        return False
+    if price < int(CFG["min_price"]) or price > int(CFG["max_price"]):
+        return False
+    if CFG["gift_ids"] and gid not in [int(x) for x in CFG["gift_ids"]]:
+        return False
+    a = attrs_of(g)
+    for key, ck in (("model", "models"), ("backdrop", "backdrops"), ("symbol", "symbols")):
+        wanted = [str(x).strip().lower() for x in (CFG.get(ck) or []) if str(x).strip()]
+        if wanted and a[key].strip().lower() not in wanted:
+            return False
+    return True
+
+
+def text_of(g):
+    a = attrs_of(g)
+    gid = id_of(g)
+    price = price_of(g)
+    num = num_of(g)
+    return (
+        "✨ <b>فرصة هدية مميزة!</b> ✨\n"
+        "────────────────────\n"
+        f"⭐ <b>السعر:</b> <code>{price}</code> نجمة\n"
+        f"🆔 <b>المعرّف:</b> <code>{gid}</code>  |  🔢 <b>الرقم:</b> <code>{num or '—'}</code>\n"
+        f"🎨 <b>الموديل:</b> <b>{a['model'] or 'الكل'}</b>\n"
+        f"🖼 <b>الخلفية:</b> <b>{a['backdrop'] or 'الكل'}</b>\n"
+        f"✨ <b>الرمز:</b> <b>{a['symbol'] or 'الكل'}</b>\n"
+        "────────────────────\n"
+        "⚡ <i>سارع بالشراء قبل نفاد العرض!</i>"
+    )
+
+
+seen = {}
+
+
+def is_new(g):
+    gid = id_of(g)
+    num = num_of(g)
+    price = price_of(g)
+    key = (gid, num, price)
+    now = time.time()
+    for k in list(seen):
+        if now - seen[k] > int(CFG["dedup_min"]) * 60:
+            seen.pop(k)
+    if key in seen:
+        return False
+    seen[key] = now
+    return True
+
+
+client = TelegramClient(
+    StringSession(SESSION) if SESSION else StringSession(),
+    API_ID,
+    API_HASH,
+)
+
+rr_index, gift_cache, cache_time = 0, [], 0
+adaptive_delay = INTERVAL
+raw_sample_printed = False
+
+
+async def refresh_gift_ids():
+    global gift_cache, cache_time
+    if time.time() - cache_time < 300 and gift_cache:
+        return gift_cache
+    try:
+        res = await client(functions.payments.GetStarGiftsRequest(hash=0))
+        ids = [int(g.id) for g in (getattr(res, "gifts", None) or []) if getattr(g, "id", 0)]
+        wanted = [int(x) for x in (CFG.get("gift_ids") or [])]
+        gift_cache = [i for i in ids if not wanted or i in wanted]
+        cache_time = time.time()
+        log.info("الهدايا المتاحة للفحص: %s", len(gift_cache))
+    except FloodWaitError as e:
+        await asyncio.sleep(e.seconds + 2)
+    except Exception as e:
+        log.warning("GetStarGifts: %s", e)
+    return gift_cache
+
+
+async def scan():
+    global rr_index, adaptive_delay, raw_sample_printed
+    ids = await refresh_gift_ids()
+    if not ids:
+        return 0
+    sent = 0
+    for _ in range(min(SCAN_PER_CYCLE, len(ids))):
+        gid = ids[rr_index % len(ids)]
+        rr_index += 1
+        try:
+            res = await client(
+                functions.payments.GetResaleStarGiftsRequest(
+                    gift_id=gid,
+                    sort_by_price=True,
+                    offset="",
+                    limit=50,
+                )
+            )
+            gifts = getattr(res, "gifts", None) or []
+            prices = [price_of(x) for x in gifts if price_of(x) > 0]
+            min_found = min(prices) if prices else None
+            in_range = [x for x in gifts if passes_filters(x)]
+
+            log.info(
+                "فحص gift_id=%s | معروض=%s | أقل سعر=%s | ضمن النطاق=%s",
+                gid,
+                len(gifts),
+                min_found,
+                len(in_range),
+            )
+
+            if gifts and not prices and not raw_sample_printed:
+                raw_sample_printed = True
+                sample = gifts[0].to_dict() if hasattr(gifts[0], "to_dict") else vars(gifts[0])
+                clean_keys = {k: v for k, v in sample.items() if not isinstance(v, (bytes, bytearray))}
+                log.info("GIFT_KEYS_SAMPLE: %s", clean_keys)
+
+            adaptive_delay = max(INTERVAL, adaptive_delay * 0.85)
+            for g in in_range:
+                if sent >= 5:
+                    break
+                if is_new(g):
+                    if await publish(text_of(g)):
+                        sent += 1
+                        log.info(
+                            "تم رصد وإرسال هدية id=%s رقم=%s بسعر=%s⭐",
+                            id_of(g),
+                            num_of(g),
+                            price_of(g),
+                        )
+        except FloodWaitError as e:
+            wait = e.seconds + 2
+            adaptive_delay = min(max(adaptive_delay * 2, wait), 180)
+            log.warning("FloodWait %ss → الفاصل %.0fs", e.seconds, adaptive_delay)
+            await asyncio.sleep(wait)
+            break
+        except Exception as e:
+            log.warning("خطأ فحص resale %s: %s", gid, e)
+    return sent
+
+
+TASK = None
+
+
+async def loop():
+    log.info(
+        "🟢 بدأ | %s-%s⭐ | فاصل %.1fs | قناة: %s",
+        CFG["min_price"],
+        CFG["max_price"],
+        adaptive_delay,
+        CHANNEL or "لا",
+    )
+    while True:
+        t = time.time()
+        try:
+            await scan()
+        except Exception as e:
+            log.warning("loop: %s", e)
+        await asyncio.sleep(max(0.8, adaptive_delay - (time.time() - t)))
+
+
+def is_owner(update):
+    return update.effective_user and str(update.effective_user.id) == str(CHAT_ID)
+
+
+tg = Application.builder().token(BOT_TOKEN).build() if BOT_TOKEN else None
+
+
+def menu_text():
+    live = "🟢 يعمل بنشاط" if (TASK and not TASK.done()) else "🔴 متوقف"
+    chan_state = "🟢 مفعّل" if (CFG.get("post_channel") and CHANNEL) else "🔴 معطّل"
+    gifts_txt = ", ".join(map(str, CFG["gift_ids"])) if CFG["gift_ids"] else "الكل"
+    models_txt = ", ".join(CFG["models"]) if CFG["models"] else "الكل"
+    return (
+        "╭──────────────────────╮\n"
+        "│   🎁 <b>GIFT BOT — لوحة التحكم</b>   │\n"
+        "╰──────────────────────╯\n\n"
+        "📌 <b>الحالة العامة:</b>\n"
+        f"├ الحالة: <b>{live}</b>\n"
+        f"├ النطاق السعري: <code>{CFG['min_price']}</code> – <code>{CFG['max_price']}</code> ⭐\n"
+        f"├ الهدايا: <b>{gifts_txt}</b>\n"
+        f"├ الموديل: <b>{models_txt}</b>\n"
+        f"├ الفاصل الزمني: <code>{adaptive_delay:.1f}s</code>\n"
+        f"└ القناة (<code>{CHANNEL or 'غير مربوطة'}</code>): <b>{chan_state}</b>\n\n"
+        "🛠 <b>أوامر التحكم:</b>\n"
+        "• /minprice <code>50</code> — تحديد أقل سعر\n"
+        "• /maxprice <code>300</code> — تحديد أعلى سعر\n"
+        "• /price <code>50-300</code> — تحديد النطاق كامل\n"
+        "• /only <code>123,456</code> — مراقبة هدايا محددة (<code>0</code> = الكل)\n"
+        "• /model <code>happy</code> — فلترة حسب الموديل (<code>0</code> = الكل)\n"
+        "• /chan <code>on|off</code> — تفعيل أو تعطيل النشر في القناة\n"
+        "• /speed — تسريع وتيرة الفحص\n"
+        "• /on  |  /off  |  /status"
+    )
+
+
+async def c_menu(u: Update, c: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(u):
+        return await u.message.reply_text("⛔️ عذراً، هذا البوت مخصص للمالك فقط.")
+    await u.message.reply_text(menu_text(), parse_mode="HTML")
+
+
+async def c_min(u: Update, c: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(u):
+        return
+    try:
+        CFG["min_price"] = int(c.args[0])
+        save_cfg(CFG)
+        await u.message.reply_text(
+            f"✅ تم تحديث أقل سعر إلى: <code>{CFG['min_price']}</code> ⭐",
+            parse_mode="HTML",
+        )
+    except Exception:
+        await u.message.reply_text("⚠️ الصيغة الصحيحة: <code>/minprice 50</code>", parse_mode="HTML")
+
+
+async def c_max(u: Update, c: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(u):
+        return
+    try:
+        CFG["max_price"] = int(c.args[0])
+        save_cfg(CFG)
+        await u.message.reply_text(
+            f"✅ تم تحديث أعلى سعر إلى: <code>{CFG['max_price']}</code> ⭐",
+            parse_mode="HTML",
+        )
+    except Exception:
+        await u.message.reply_text("⚠️ الصيغة الصحيحة: <code>/maxprice 300</code>", parse_mode="HTML")
+
+
+async def c_price(u: Update, c: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(u):
+        return
+    try:
+        a = c.args[0]
+        if "-" in a:
+            lo, hi = a.split("-", 1)
+            CFG["min_price"], CFG["max_price"] = int(lo), int(hi)
+        else:
+            CFG["max_price"] = int(a)
+        save_cfg(CFG)
+        await u.message.reply_text(
+            f"✅ تم ضبط النطاق السعري: <code>{CFG['min_price']}</code> – <code>{CFG['max_price']}</code> ⭐",
+            parse_mode="HTML",
+        )
+    except Exception:
+        await u.message.reply_text("⚠️ الصيغة الصحيحة: <code>/price 50-300</code>", parse_mode="HTML")
+
+
+async def c_only(u: Update, c: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(u):
+        return
+    try:
+        raw = c.args[0]
+        CFG["gift_ids"] = [] if raw == "0" else [int(x) for x in raw.split(",")]
+        save_cfg(CFG)
+        global cache_time
+        cache_time = 0
+        txt = ", ".join(map(str, CFG["gift_ids"])) if CFG["gift_ids"] else "الكل"
+        await u.message.reply_text(f"✅ الهدايا المحددة: <b>{txt}</b>", parse_mode="HTML")
+    except Exception:
+        await u.message.reply_text(
+            "⚠️ الصيغة الصحيحة: <code>/only 123,456</code> أو <code>/only 0</code>",
+            parse_mode="HTML",
+        )
+
+
+async def c_model(u: Update, c: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(u):
+        return
+    if not c.args:
+        return await u.message.reply_text("⚠️ الصيغة الصحيحة: <code>/model happy</code>", parse_mode="HTML")
+    v = c.args[0]
+    CFG["models"] = [] if v == "0" else [v]
+    save_cfg(CFG)
+    txt = ", ".join(CFG["models"]) if CFG["models"] else "الكل"
+    await u.message.reply_text(f"✅ فلتر الموديل: <b>{txt}</b>", parse_mode="HTML")
+
+
+async def c_chan(u: Update, c: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(u):
+        return
+    if not CHANNEL:
+        return await u.message.reply_text(
+            "⚠️ أضف Secret باسم <code>CHANNEL_ID</code> (يوزر القناة <code>@name</code> أو <code>-100...</code>)",
+            parse_mode="HTML",
+        )
+    CFG["post_channel"] = (c.args[0].lower() == "on") if c.args else (not CFG["post_channel"])
+    save_cfg(CFG)
+    state = "🟢 مفعّل" if CFG["post_channel"] else "🔴 معطّل"
+    await u.message.reply_text(f"📢 النشر في القناة: <b>{state}</b>", parse_mode="HTML")
+
+
+async def c_speed(u: Update, c: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(u):
+        return
+    global adaptive_delay
+    adaptive_delay = max(0.8, adaptive_delay / 2)
+    await u.message.reply_text(
+        f"⚡ تم تسريع الفحص — الفاصل الحالي: <code>{adaptive_delay:.1f}s</code>",
+        parse_mode="HTML",
+    )
+
+
+async def c_status(u: Update, c: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(u):
+        return
+    live = TASK and not TASK.done()
+    chan = "🟢" if (CFG.get("post_channel") and CHANNEL) else "🔴"
+    await u.message.reply_text(
+        f"📊 <b>حالة البوت:</b> {'🟢 يعمل' if live else '🔴 متوقف'}\n"
+        f"💰 <b>السعر:</b> <code>{CFG['min_price']}</code>–<code>{CFG['max_price']}</code> ⭐\n"
+        f"⏱ <b>الفاصل:</b> <code>{adaptive_delay:.1f}s</code>  |  📢 <b>القناة:</b> {chan}",
+        parse_mode="HTML",
+    )
+
+
+async def c_off(u: Update, c: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(u):
+        return
+    global TASK
+    if TASK:
+        TASK.cancel()
+        TASK = None
+    await u.message.reply_text("⏹ تم إيقاف المراقبة مؤقتاً.", parse_mode="HTML")
+
+
+async def c_on(u: Update, c: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(u):
+        return
+    global TASK
+    if TASK and not TASK.done():
+        return await u.message.reply_text("🟢 البوت يعمل مسبقاً.", parse_mode="HTML")
+    TASK = asyncio.create_task(loop())
+    await u.message.reply_text("🟢 تم تشغيل المراقبة بنجاح!", parse_mode="HTML")
+
+
+async def main():
+    global TASK
+    await client.start()
+    log.info("المراقب: %s", (await client.get_me()).phone)
+    TASK = asyncio.create_task(loop())
+
+    if tg:
+        for cmd, fn in [
+            ("start", c_menu),
+            ("giftbot", c_menu),
+            ("minprice", c_min),
+            ("maxprice", c_max),
+            ("price", c_price),
+            ("only", c_only),
+            ("model", c_model),
+            ("chan", c_chan),
+            ("speed", c_speed),
+            ("status", c_status),
+            ("on", c_on),
+            ("off", c_off),
+        ]:
+            tg.add_handler(CommandHandler(cmd, fn))
+        await tg.initialize()
+        await tg.start()
+        await tg.updater.start_polling(allowed_updates=Update.ALL_TYPES)
+        await send_to(
+            CHAT_ID,
+            "🎁 <b>Gift Bot v4.6 جاهز ويعمل!</b>\n"
+            "────────────────────\n"
+            "أرسل /giftbot لعرض لوحة التحكم والأوامر.",
+        )
+
+    try:
+        await client.run_until_disconnected()
+    finally:
+        if tg:
+            await tg.updater.stop()
+            await tg.stop()
+            await tg.shutdown()
+        if _http and not _http.closed:
+            await _http.close()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "login":
+        do_login()
+    else:
+        asyncio.run(main())
