@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v5.3 — صياد الهدايا الرخيصة بالنجوم (إرسال فوري)
+giftbot.py v5.4 — صياد الهدايا الرخيصة بالنجوم فقط (تجاهل التون)
 Secrets: SESSION | OWNER | BOT_TOKEN | CHAT_ID | CHANNEL_ID
 """
 import asyncio
@@ -170,6 +170,12 @@ def has_ton(g):
     return False
 
 def price_of(g):
+    # التأكد من عدم وجود TON إطلاقاً
+    for it in _resell_items(g):
+        if "ton" in type(it).__name__.lower():
+            return 0  # إذا وجد TON، نرفض الهدية فوراً
+            
+    # إذا لم يوجد TON، نبحث عن النجوم
     for it in _resell_items(g):
         t_name = type(it).__name__.lower()
         if "star" in t_name:
@@ -275,7 +281,6 @@ async def scan():
     if not ids:
         return 0
 
-    # إرسال فوري بمجرد العثور على الهدية
     sent_this_cycle = 0
     
     for gid in ids:
@@ -303,7 +308,6 @@ async def scan():
             )
 
             if fresh:
-                # ترتيب حسب السعر واختيار الأرخص
                 fresh.sort(key=lambda x: price_of(x))
                 best_gift = fresh[0]
                 
@@ -314,7 +318,6 @@ async def scan():
                         "✅ تم رصد وإرسال هدية فوراً! id=%s رقم=%s بسعر=%s⭐",
                         id_of(best_gift), num_of(best_gift), price_of(best_gift),
                     )
-                    # إضافة تأخير بسيط بين الإرسال والفحص التالي لتجنب الحظر
                     await asyncio.sleep(1) 
 
             adaptive_delay = max(MIN_DELAY, adaptive_delay * 0.85)
@@ -324,7 +327,6 @@ async def scan():
             adaptive_delay = min(max(adaptive_delay * 2, wait), 180)
             log.warning("FloodWait %ss → الفاصل %.0fs", e.seconds, adaptive_delay)
             await asyncio.sleep(wait)
-            # لا نكسر الحلقة هنا، نكمل الهدايا الأخرى بعد الانتظار
         except Exception as e:
             log.warning("خطأ فحص resale %s: %s", gid, e)
 
@@ -547,7 +549,7 @@ async def main():
         await tg.updater.start_polling(allowed_updates=Update.ALL_TYPES)
         await send_to(
             CHAT_ID,
-            "🎁 <b>Gift Bot v5.3 جاهز ويعمل!</b>\n"
+            "🎁 <b>Gift Bot v5.4 جاهز ويعمل!</b>\n"
             "────────────────────\n"
             "أرسل /giftbot لعرض لوحة التحكم والأوامر.",
         )
