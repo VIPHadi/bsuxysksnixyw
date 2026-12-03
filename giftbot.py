@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v4.7 — مراقبة هدايا بالنجوم فقط + نشر في قناة + تحكم بالأسعار
+giftbot.py v4.8 — مراقبة هدايا معروضة بالنجوم فقط + نشر في قناة + تحكم بالأسعار
 Secrets: SESSION | OWNER | BOT_TOKEN | CHAT_ID | CHANNEL_ID
 """
 import asyncio
@@ -163,13 +163,14 @@ def attrs_of(g):
 
 
 def price_of(g):
-    # سعر السوق الثانوي بالنجوم فقط؛ أي سعر بالتون (StarsTonAmount) يُتجاهل
+    # إذا الهدية معروضة بالتون، نتجاهلها كلها (حتى لو فيه تعادل بالنجوم)
     val = getattr(g, "resell_amount", None) or []
     if not isinstance(val, (list, tuple)):
         val = [val]
     for it in val:
         if "ton" in type(it).__name__.lower():
-            continue
+            return 0
+    for it in val:
         amt = getattr(it, "amount", None)
         if isinstance(amt, (int, float)) and not isinstance(amt, bool) and amt > 0:
             return int(amt)
@@ -561,7 +562,7 @@ async def main():
         await tg.updater.start_polling(allowed_updates=Update.ALL_TYPES)
         await send_to(
             CHAT_ID,
-            "🎁 <b>Gift Bot v4.7 جاهز ويعمل!</b>\n"
+            "🎁 <b>Gift Bot v4.8 جاهز ويعمل!</b>\n"
             "────────────────────\n"
             "أرسل /giftbot لعرض لوحة التحكم والأوامر.",
         )
