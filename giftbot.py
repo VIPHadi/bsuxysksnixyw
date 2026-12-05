@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v28.2 — الرادار
-(إعدادات من متغيرات البيئة / GitHub Secrets + تحليل آمن للقيم — لا ينهار على مسافة أو تنصيص)
+giftbot.py v29.0 — الرادار الذكي
+- يراقب كل الموديلات
+- أول ما تنزل هدية جديدة: أقل من الفلور / على الفلور / حتى +40% فوق الفلور → يرسلها فوراً
+- هدية واحدة فقط كل دورة (لا دفعات) — الباقي طابور يرسل بالتدريج
+- إيقاف فوري عند FloodWait + تزامن متكيف
 """
 import asyncio
 import json
 import logging
 import os
-import random
 import sys
 import time
 
-# dotenv اختياري
 try:
     from dotenv import load_dotenv
     load_dotenv()
@@ -28,10 +29,9 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
 # =========================================================
-# دوال تحليل آمنة — لا تنهار على مسافات أو تنصيص أو قيم فاسدة
+# دوال تحليل آمنة لمتغيرات البيئة
 # =========================================================
 def env_raw(name, default=""):
-    """قراءة خام: تنظيف المسافات وعلامات التنصيص الشائعة"""
     v = os.getenv(name)
     if v is None:
         return default
@@ -45,7 +45,7 @@ def env_int(name, default):
     try:
         return int(v)
     except ValueError:
-        log.error("⚠️ المتغير %s يحتوي قيمة غير رقمية: %r — سيتم استخدام الافتراضي %s", name, v, default)
+        log.error("⚠️ %s قيمة غير رقمية: %r — استخدام الافتراضي %s", name, v, default)
         return default
 
 def env_float(name, default):
@@ -55,11 +55,11 @@ def env_float(name, default):
     try:
         return float(v)
     except ValueError:
-        log.error("⚠️ المتغير %s يحتوي قيمة غير رقمية: %r — سيتم استخدام الافتراضي %s", name, v, default)
+        log.error("⚠️ %s قيمة غير رقمية: %r — استخدام الافتراضي %s", name, v, default)
         return default
 
 # =========================================================
-# الإعدادات من متغيرات البيئة (GitHub Secrets)
+# الإعدادات (GitHub Secrets)
 # =========================================================
 API_ID = env_int("API_ID", 2040)
 API_HASH = env_raw("API_HASH", "")
@@ -69,11 +69,23 @@ CHAT_ID = env_raw("CHAT_ID", "")
 CHANNEL = env_raw("CHANNEL_ID", "")
 OWNER_USERNAME = env_raw("OWNER_USERNAME", "")
 
-DEDUP_MIN = env_int("DEDUP_MIN", 720)
-SEND_GAP = env_float("SEND_GAP", 0.5)
+DEDUP_MIN = env_int("DEDUP_MIN", 720)      # ذاكرة 12 ساعة
+SEND_GAP = env_float("SEND_GAP", 1.5)      # فاصل بين رسائل الإرسال
 
 MIN_PRICE = env_int("MIN_PRICE", 10)
 MAX_PRICE = env_int("MAX_PRICE", 10000)
+
+# =========================================================
+# الشروط التي طلبتها:
+# - أقل من الفلور ✔
+# - على الفلور ✔
+# - أعلى من الفلور حتى +40% ✔
+# - أغلى من ذلك → يُتجاهل
+# =========================================================
+FLOOR_TOLERANCE = 0.40   # أعلى من الفلور بحد أقصى 40%
+
+# هدية واحدة فقط كل دورة — الباقي طابور
+MAX_PER_CYCLE = 1
 
 # الفحص المتوازي — يتكيف تلقائياً
 CONCURRENT_MAX = env_int("CONCURRENT", 10)
@@ -81,13 +93,10 @@ CONCURRENT_MIN = 2
 concurrent = CONCURRENT_MAX
 
 # مدة الدورة بالثواني
-CYCLE_SECONDS = env_float("CYCLE_SECONDS", 25)
+CYCLE_SECONDS = env_float("CYCLE_SECONDS", 20)
 
-# Backoff لأخطاء تيليجرام
 RPC_BASE_WAIT = 5.0
 RPC_MAX_WAIT = 120.0
-
-# تهدئة إضافية بعد FloodWait
 FLOOD_COOLDOWN = 30.0
 
 logging.basicConfig(
@@ -96,9 +105,8 @@ logging.basicConfig(
 )
 log = logging.getLogger("giftbot")
 
-# تشخيص: طباعة القيم المقروءة (بدون كشف الأسرار كاملة)
 log.info(
-    "📋 الإعدادات المقروءة: API_ID=%s | API_HASH=%s | SESSION=%s | BOT_TOKEN=%s | CHAT_ID=%s",
+    "📋 الإعدادات: API_ID=%s | API_HASH=%s | SESSION=%s | BOT_TOKEN=%s | CHAT_ID=%s",
     API_ID,
     (API_HASH[:4] + "...") if API_HASH else "❌ فارغ!",
     "✔ موجود" if SESSION else "❌ فارغ!",
@@ -106,18 +114,15 @@ log.info(
     CHAT_ID or "❌ فارغ!",
 )
 
-# تحقق مبكر من الأسرار
 _missing = []
 for _name, _val in (("API_HASH", API_HASH), ("SESSION", SESSION), ("BOT_TOKEN", BOT_TOKEN), ("CHAT_ID", CHAT_ID)):
     if not _val:
         _missing.append(_name)
 if _missing:
-    log.error("⚠️ متغيرات بيئة ناقصة: %s — أضفها في GitHub Secrets (Settings → Secrets and variables → Actions)", ", ".join(_missing))
-    log.error("⚠️ تأكد أن الاسم مطابق تماماً بدون مسافات، وأن القيمة ملصوقة بدون تنصيص")
+    log.error("⚠️ متغيرات بيئة ناقصة: %s — أضفها في GitHub Secrets", ", ".join(_missing))
     sys.exit(1)
 
 CONFIG = "config.json"
-
 CFG = {
     "min_price": MIN_PRICE,
     "max_price": MAX_PRICE,
@@ -205,7 +210,6 @@ async def publish(text, link=None):
             await asyncio.sleep(wait)
 
         tasks = []
-
         if CHAT_ID:
             row1 = []
             if link:
@@ -268,7 +272,7 @@ def num_of(g):
     return int(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else 0
 
 # =========================================================
-# الذاكرة: أي رقم نموذج جديد = هدية نزلت الآن
+# الذاكرة: أي (gift_id, num) جديد = هدية نزلت الآن
 # =========================================================
 seen = {}
 
@@ -287,6 +291,7 @@ def mark_seen(g):
     seen[(id_of(g), num_of(g))] = time.time()
 
 def passes_filters(g):
+    """حدود السعر ونوع الهدايا والموديل — إلزامية للجميع"""
     gid = id_of(g)
     price = price_of(g)
     if not gid or price <= 0:
@@ -302,23 +307,47 @@ def passes_filters(g):
             return False
     return True
 
+def qualifies(g, floor_price):
+    """
+    شرط القنص (بعد الفلاتر):
+    1) أقل من الفلور → أفضل أولوية
+    2) على الفلور مباشرة
+    3) أعلى من الفلور حتى +40%
+    أغلى من +40% → مرفوضة نهائياً
+    """
+    price = price_of(g)
+    if floor_price <= 0:
+        return False
+    max_allowed = floor_price + (floor_price * FLOOR_TOLERANCE)
+    return price <= max_allowed
+
+def priority_of(g, floor_price):
+    """أولوية الإرسال: أقل من الفلور = 0، على الفلور = 1، ضمن الهامش = 2"""
+    price = price_of(g)
+    if price < floor_price:
+        return 0
+    if price == floor_price:
+        return 1
+    return 2
+
 def text_of(g, floor_price):
     a = attrs_of(g)
     price = price_of(g)
     slug = getattr(g, "slug", "") or ""
     link = f"https://t.me/nft/{slug}" if slug else ""
 
-    badge = "🆕 <b>هدية جديدة نزلت الآن!</b>\n"
-    if floor_price > 0:
-        if price < floor_price:
-            badge += f"🔥 وأرخص من الفلور بـ {floor_price - price} ⭐\n"
-        elif price == floor_price:
-            badge += "⚡ وعلى الفلور مباشرة\n"
+    if price < floor_price:
+        badge = f"🔥 <b>أقل من الفلور بـ {floor_price - price} ⭐!</b>\n"
+    elif price == floor_price:
+        badge = "⚡ <b>على الفلور مباشرة!</b>\n"
+    else:
+        pct = ((price - floor_price) / floor_price) * 100 if floor_price else 0
+        badge = f"🆕 <b>هدية جديدة (+{pct:.0f}% عن الفلور)</b>\n"
 
     text = (
         f"{badge}"
         f"⭐ <b>السعر:</b> <code>{price}</code> نجمة\n"
-        f"📉 <b>الفلور الحالي:</b> <code>{floor_price or '—'}</code> نجمة\n"
+        f"📉 <b>الفلور:</b> <code>{floor_price or '—'}</code> نجمة\n"
         f"🎨 <b>الموديل:</b> {a['model'] or '—'}\n"
         f"🖼 <b>الخلفية:</b> {a['backdrop'] or '—'}\n"
         f"✨ <b>الرمز:</b> {a['symbol'] or '—'}\n\n"
@@ -338,13 +367,12 @@ rpc_fail_streak = 0
 rpc_extra_wait = 0.0
 
 flood_until = 0.0
-flood_streak = 0
 
 def adapt_concurrency_on_flood():
     global concurrent
     if concurrent > CONCURRENT_MIN:
         concurrent = max(CONCURRENT_MIN, concurrent // 2)
-    log.warning("📉 تقليل التزامن إلى %s نوع/لحظة بسبب FloodWait", concurrent)
+    log.warning("📉 تقليل التزامن إلى %s بسبب FloodWait", concurrent)
 
 def adapt_concurrency_on_success():
     global concurrent
@@ -353,8 +381,6 @@ def adapt_concurrency_on_success():
 
 def rpc_record_success():
     global rpc_fail_streak, rpc_extra_wait
-    if rpc_fail_streak > 0:
-        log.info("🟢 تيليجرام رجع طبيعي — تصفير Backoff")
     rpc_fail_streak = 0
     rpc_extra_wait = 0.0
 
@@ -380,6 +406,7 @@ async def refresh_gift_ids():
     return gift_cache
 
 async def prime_memory():
+    """تسجيل كل العروض الموجودة حالياً كقديمة — نبدأ من صفر نظيف"""
     log.info("⏳ جاري بناء الذاكرة (تسجيل العروض الحالية كقديمة)...")
     ids = await refresh_gift_ids()
     count = 0
@@ -414,9 +441,10 @@ async def prime_memory():
         await asyncio.gather(*[scan_one(g) for g in batch])
         await asyncio.sleep(1.5)
 
-    log.info(f"✅ تم تسجيل {count} عرض قديم. الرادار جاهز!")
+    log.info(f"✅ تم تسجيل {count} عرض قديم. الرادار جاهز — لن يرسل إلا الجديد فقط!")
 
 async def scan_one_type(gid):
+    """فحص نوع واحد — يعيد (هدايا جديدة مؤهلة، الفلور)"""
     new_gifts = []
     floor_price = 0
 
@@ -439,8 +467,9 @@ async def scan_one_type(gid):
 
             for g in gifts:
                 if is_new(g):
-                    mark_seen(g)
-                    if passes_filters(g):
+                    mark_seen(g)  # نحفظ فوراً حتى لو مرفوضة — ما نعيد كشفها
+                    # الشروط: فلاتر (سعر/موديل/نوع) + شرط القنص (حتى +40% من الفلور)
+                    if passes_filters(g) and qualifies(g, floor_price):
                         new_gifts.append(g)
 
     except FloodWaitError:
@@ -453,7 +482,8 @@ async def scan_one_type(gid):
     return new_gifts, floor_price
 
 async def scan():
-    global flood_until, flood_streak
+    """دورة رادار: تفحص كل الموديلات، ترسل واحدة فقط (الأفضل)"""
+    global flood_until
 
     if TASK is None or TASK.done():
         return 0
@@ -467,10 +497,9 @@ async def scan():
     if not ids:
         return 0
 
-    sent_count = 0
     sem = asyncio.Semaphore(concurrent)
     results_lock = asyncio.Lock()
-    pending_sends = []
+    found = []          # (أولوية، سعر، الهدية، الفلور)
     flood_hit = False
 
     async def scan_and_collect(gid):
@@ -484,17 +513,13 @@ async def scan():
                 new_gifts, floor = await scan_one_type(gid)
                 async with results_lock:
                     for g in new_gifts:
-                        pending_sends.append((g, floor))
+                        found.append((priority_of(g, floor), price_of(g), g, floor))
             except FloodWaitError as e:
                 flood_hit = True
                 wait = e.seconds + FLOOD_COOLDOWN
                 flood_until = time.time() + wait
-                flood_streak += 1
                 adapt_concurrency_on_flood()
-                log.warning(
-                    "🛑 FloodWait %ss → إيقاف الدورة كاملة + تهدئة %ss (تزامن: %s)",
-                    e.seconds, FLOOD_COOLDOWN, concurrent,
-                )
+                log.warning("🛑 FloodWait %ss → إيقاف الدورة + تهدئة", e.seconds)
                 await asyncio.sleep(wait)
 
     for i in range(0, len(ids), concurrent):
@@ -505,34 +530,62 @@ async def scan():
         await asyncio.sleep(0.8)
 
     if not flood_hit:
-        flood_streak = 0
         adapt_concurrency_on_success()
 
-    if pending_sends:
-        pending_sends.sort(key=lambda x: price_of(x[0]))
-        for g, floor in pending_sends:
-            if TASK is None or TASK.done():
-                break
-            txt, link = text_of(g, floor)
-            if await publish(txt, link):
-                sent_count += 1
-                log.info(
-                    "🆕 رادار: هدية جديدة! %s | سعر=%s⭐ | فلور=%s⭐",
-                    attrs_of(g)["model"], price_of(g), floor,
-                )
+    sent_count = 0
+    if found:
+        # ترتيب: أقل من الفلور أولاً ← على الفلور ← ضمن الهامش — وفي كل فئة الأرخص أولاً
+        found.sort(key=lambda x: (x[0], x[1]))
+
+        # إرسال واحدة فقط هذه الدورة (الأفضل)، والباقي طابور للدورات القادمة
+        pri, price, best, floor = found[0]
+        queue.extend(found[1:])   # الباقي يدخل الطابور
+
+        txt, link = text_of(best, floor)
+        if await publish(txt, link):
+            sent_count = 1
+            tag = {0: "أقل من الفلور", 1: "على الفلور", 2: "ضمن الهامش +40%"}[pri]
+            log.info(
+                "🆕 قنص: %s | سعر=%s⭐ | فلور=%s⭐ | %s | في الطابور: %d",
+                attrs_of(best)["model"], price, floor, tag, len(queue),
+            )
 
     return sent_count
+
+# الطابور: هدايا مؤهلة تنتظر دورها للإرسال (واحدة كل دورة)
+queue = []
+
+async def drain_queue():
+    """إرسال طابور الهدايا — واحدة كل دورة مع فاصل"""
+    global last_send_ts
+    if not queue:
+        return 0
+    pri, price, g, floor = queue.pop(0)
+    txt, link = text_of(g, floor)
+    if await publish(txt, link):
+        tag = {0: "أقل من الفلور", 1: "على الفلور", 2: "ضمن الهامش +40%"}[pri]
+        log.info("📤 طابور: %s | سعر=%s⭐ | %s | متبقي: %d", attrs_of(g)["model"], price, tag, len(queue))
+        return 1
+    return 0
 
 TASK = None
 
 async def loop():
-    log.info("🛰 بدأ الرادار | فحص متوازي متكيف — أي هدية جديدة ترسل فوراً")
+    log.info(
+        "🛰 بدأ الرادار | مراقبة كل الموديلات | شروط: أقل من الفلور / على الفلور / حتى +40%% | هدية واحدة كل دورة"
+    )
     while True:
         t = time.time()
         try:
             if rpc_extra_wait > 0:
                 await asyncio.sleep(rpc_extra_wait)
-            await scan()
+
+            # نرسل من الطابور أولاً (إن وجد) — هدية واحدة
+            if queue:
+                await drain_queue()
+            else:
+                await scan()
+
         except Exception as e:
             log.warning("loop: %s", e)
         await asyncio.sleep(max(5.0, CYCLE_SECONDS - (time.time() - t)))
@@ -558,10 +611,11 @@ def menu_text():
         f"├ اتصال تيليجرام: <b>{tg_state}</b>\n"
         f"├ حالة الفلود: <b>{flood_state}</b>\n"
         f"├ النطاق السعري: <code>{CFG['min_price']}</code> – <code>{CFG['max_price']}</code> ⭐\n"
+        f"├ شرط القنص: <b>أقل من الفلور / على الفلور / حتى +40%</b>\n"
         f"├ الهدايا المحددة: <b>{gifts_txt}</b>\n"
         f"├ الموديلات المحددة: <b>{models_txt}</b>\n"
-        f"├ التزامن: <code>{concurrent}</code> (يتكيف {CONCURRENT_MIN}–{CONCURRENT_MAX})\n"
-        f"├ مدة الدورة: <code>{CYCLE_SECONDS:.0f}s</code>\n"
+        f"├ الإرسال: <b>هدية واحدة كل دورة</b>\n"
+        f"├ طابور الإرسال: <code>{len(queue)}</code> هدية\n"
         f"├ ذاكرة العروض: <code>{len(seen)}</code> عرض\n"
         f"└ القناة (<code>{CHANNEL or 'غير مربوطة'}</code>): <b>{chan_state}</b>\n\n"
         "🛠 <b>أوامر التحكم:</b>\n"
@@ -572,6 +626,7 @@ def menu_text():
         "• /model <code>happy,Vice Cream</code> — فلترة حسب الموديل (<code>0</code> = الكل)\n"
         "• /chan <code>on|off</code> — تفعيل أو تعطيل النشر في القناة\n"
         "• /cycle <code>20</code> — ضبط مدة الدورة بالثواني\n"
+        "• /clearq — تفريغ طابور الإرسال\n"
         "• /on  |  /off  |  /status"
     )
 
@@ -706,6 +761,12 @@ async def c_cycle(u: Update, c: ContextTypes.DEFAULT_TYPE):
     CYCLE_SECONDS = max(10.0, float(n))
     await u.message.reply_text(f"✅ مدة الدورة: <code>{CYCLE_SECONDS:.0f}s</code>", parse_mode="HTML")
 
+async def c_clearq(u: Update, c: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(u): return
+    n = len(queue)
+    queue.clear()
+    await u.message.reply_text(f"🗑 تم تفريغ الطابور ({n} هدية)", parse_mode="HTML")
+
 async def c_status(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u): return
     live = TASK and not TASK.done()
@@ -717,9 +778,10 @@ async def c_status(u: Update, c: ContextTypes.DEFAULT_TYPE):
         f"📡 <b>تيليجرام:</b> {tg_state}\n"
         f"😴 <b>الفلود:</b> {flood_state}\n"
         f"💰 <b>السعر:</b> <code>{CFG['min_price']}</code>–<code>{CFG['max_price']}</code> ⭐\n"
+        f"🎯 <b>الشرط:</b> أقل من الفلور / على الفلور / حتى +40%\n"
+        f"📤 <b>الطابور:</b> <code>{len(queue)}</code> هدية\n"
         f"🧠 <b>ذاكرة العروض:</b> <code>{len(seen)}</code>\n"
-        f"⚡ <b>التزامن:</b> <code>{concurrent}</code> (يتكيف {CONCURRENT_MIN}–{CONCURRENT_MAX})\n"
-        f"⏱ <b>الدورة:</b> <code>{CYCLE_SECONDS:.0f}s</code>  |  📢 <b>القناة:</b> {chan}",
+        f"⚡ <b>التزامن:</b> <code>{concurrent}</code>  |  📢 <b>القناة:</b> {chan}",
         parse_mode="HTML",
     )
 
@@ -782,6 +844,7 @@ async def main():
         tg.add_handler(CommandHandler("model", c_model))
         tg.add_handler(CommandHandler("chan", c_chan))
         tg.add_handler(CommandHandler("cycle", c_cycle))
+        tg.add_handler(CommandHandler("clearq", c_clearq))
         tg.add_handler(CommandHandler("status", c_status))
         tg.add_handler(CommandHandler("on", c_on))
         tg.add_handler(CommandHandler("off", c_off))
@@ -793,11 +856,13 @@ async def main():
 
         await send_to(
             CHAT_ID,
-            "🛰 <b>Gift Radar v28.2 جاهز ويعمل!</b>\n"
+            "🛰 <b>Gift Radar v29.0 جاهز ويعمل!</b>\n"
             "────────────────────\n"
-            "🆕 يلتقط أي هدية جديدة لحظة عرضها\n"
-            "⚡ فحص متوازي متكيف — يعرف السرعة الآمنة تلقائياً\n"
-            "🛡 عند FloodWait: يتوقف فوراً وينتظر ثم يكمل بهدوء.",
+            "🎯 يراقب كل الموديلات ويصطاد:\n"
+            "🔥 الهدايا أقل من الفلور\n"
+            "⚡ الهدايا على الفلور\n"
+            "🆕 الهدايا الجديدة حتى +40% عن الفلور\n"
+            "📤 إرسال هدية واحدة كل دورة — بدون دفعات.",
         )
 
     try:
