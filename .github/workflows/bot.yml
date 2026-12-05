@@ -3,7 +3,11 @@ name: bot
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 */3 * * *"
+    - cron: "0 */6 * * *"
+
+permissions:
+  actions: write
+  contents: read
 
 jobs:
   run-bot:
@@ -24,7 +28,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run bot
+      - name: Run bot (auto-handoff)
         env:
           API_ID: ${{ secrets.API_ID }}
           API_HASH: ${{ secrets.API_HASH }}
@@ -44,4 +48,12 @@ jobs:
           FAIR_FACTOR: ${{ secrets.FAIR_FACTOR }}
           LONG_FACTOR: ${{ secrets.LONG_FACTOR }}
           CONCURRENT: ${{ secrets.CONCURRENT }}
-        run: python giftbot.py
+        run: |
+          timeout 350m python giftbot.py || true
+
+      - name: Trigger next session
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run bot.yml --ref ${{ github.ref_name }}
