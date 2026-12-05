@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v28.1 — الرادار
-(إعدادات من متغيرات البيئة / GitHub Secrets — فحص متوازي متكيف — التقاط أي هدية جديدة لحظة عرضها)
+giftbot.py v28.2 — الرادار
+(إعدادات من متغيرات البيئة / GitHub Secrets + تحليل آمن للقيم — لا ينهار على مسافة أو تنصيص)
 """
 import asyncio
 import json
@@ -12,7 +12,7 @@ import random
 import sys
 import time
 
-# dotenv اختياري: يعمل لو موجود، ويتجاهله لو غير مثبت
+# dotenv اختياري
 try:
     from dotenv import load_dotenv
     load_dotenv()
@@ -28,29 +28,60 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
 # =========================================================
+# دوال تحليل آمنة — لا تنهار على مسافات أو تنصيص أو قيم فاسدة
+# =========================================================
+def env_raw(name, default=""):
+    """قراءة خام: تنظيف المسافات وعلامات التنصيص الشائعة"""
+    v = os.getenv(name)
+    if v is None:
+        return default
+    v = str(v).strip().strip('"').strip("'").strip()
+    return v if v else default
+
+def env_int(name, default):
+    v = env_raw(name, "")
+    if not v:
+        return default
+    try:
+        return int(v)
+    except ValueError:
+        log.error("⚠️ المتغير %s يحتوي قيمة غير رقمية: %r — سيتم استخدام الافتراضي %s", name, v, default)
+        return default
+
+def env_float(name, default):
+    v = env_raw(name, "")
+    if not v:
+        return default
+    try:
+        return float(v)
+    except ValueError:
+        log.error("⚠️ المتغير %s يحتوي قيمة غير رقمية: %r — سيتم استخدام الافتراضي %s", name, v, default)
+        return default
+
+# =========================================================
 # الإعدادات من متغيرات البيئة (GitHub Secrets)
 # =========================================================
-API_ID = int(os.getenv("API_ID", "2040"))
-API_HASH = os.getenv("API_HASH", "")
-SESSION = os.getenv("SESSION", "")
-BOT_TOKEN = os.getenv("BOT_TOKEN", "")
-CHAT_ID = os.getenv("CHAT_ID", "")
-CHANNEL = os.getenv("CHANNEL_ID", "")
-OWNER_USERNAME = os.getenv("OWNER_USERNAME", "")
+API_ID = env_int("API_ID", 2040)
+API_HASH = env_raw("API_HASH", "")
+SESSION = env_raw("SESSION", "")
+BOT_TOKEN = env_raw("BOT_TOKEN", "")
+CHAT_ID = env_raw("CHAT_ID", "")
+CHANNEL = env_raw("CHANNEL_ID", "")
+OWNER_USERNAME = env_raw("OWNER_USERNAME", "")
 
-DEDUP_MIN = int(os.getenv("DEDUP_MIN", "720"))      # الذاكرة: 12 ساعة
-SEND_GAP = float(os.getenv("SEND_GAP", "0.5"))
+DEDUP_MIN = env_int("DEDUP_MIN", 720)
+SEND_GAP = env_float("SEND_GAP", 0.5)
 
-MIN_PRICE = int(os.getenv("MIN_PRICE", "10"))
-MAX_PRICE = int(os.getenv("MAX_PRICE", "10000"))
+MIN_PRICE = env_int("MIN_PRICE", 10)
+MAX_PRICE = env_int("MAX_PRICE", 10000)
 
 # الفحص المتوازي — يتكيف تلقائياً
-CONCURRENT_MAX = int(os.getenv("CONCURRENT", "10"))
+CONCURRENT_MAX = env_int("CONCURRENT", 10)
 CONCURRENT_MIN = 2
 concurrent = CONCURRENT_MAX
 
 # مدة الدورة بالثواني
-CYCLE_SECONDS = float(os.getenv("CYCLE_SECONDS", "25"))
+CYCLE_SECONDS = env_float("CYCLE_SECONDS", 25)
 
 # Backoff لأخطاء تيليجرام
 RPC_BASE_WAIT = 5.0
@@ -65,13 +96,24 @@ logging.basicConfig(
 )
 log = logging.getLogger("giftbot")
 
+# تشخيص: طباعة القيم المقروءة (بدون كشف الأسرار كاملة)
+log.info(
+    "📋 الإعدادات المقروءة: API_ID=%s | API_HASH=%s | SESSION=%s | BOT_TOKEN=%s | CHAT_ID=%s",
+    API_ID,
+    (API_HASH[:4] + "...") if API_HASH else "❌ فارغ!",
+    "✔ موجود" if SESSION else "❌ فارغ!",
+    (BOT_TOKEN[:8] + "...") if BOT_TOKEN else "❌ فارغ!",
+    CHAT_ID or "❌ فارغ!",
+)
+
 # تحقق مبكر من الأسرار
 _missing = []
 for _name, _val in (("API_HASH", API_HASH), ("SESSION", SESSION), ("BOT_TOKEN", BOT_TOKEN), ("CHAT_ID", CHAT_ID)):
     if not _val:
         _missing.append(_name)
 if _missing:
-    log.error("⚠️ متغيرات بيئة ناقصة: %s — أضفها في GitHub Secrets", ", ".join(_missing))
+    log.error("⚠️ متغيرات بيئة ناقصة: %s — أضفها في GitHub Secrets (Settings → Secrets and variables → Actions)", ", ".join(_missing))
+    log.error("⚠️ تأكد أن الاسم مطابق تماماً بدون مسافات، وأن القيمة ملصوقة بدون تنصيص")
     sys.exit(1)
 
 CONFIG = "config.json"
@@ -88,7 +130,6 @@ CFG = {
 }
 
 def load_cfg():
-    """تحميل إعدادات التشغيل (بدون أسرار) من config.json إن وُجد"""
     try:
         with open(CONFIG, encoding="utf-8") as f:
             data = json.load(f)
@@ -166,20 +207,15 @@ async def publish(text, link=None):
         tasks = []
 
         if CHAT_ID:
-            dm_buttons = []
             row1 = []
             if link:
                 row1.append(InlineKeyboardButton("🛒 شراء فوري", url=link))
             row1.append(InlineKeyboardButton("⏹ إيقاف", callback_data="toggle_off"))
-            dm_buttons.append(row1)
-
             row2 = [
                 InlineKeyboardButton("▶️ تشغيل", callback_data="toggle_on"),
                 InlineKeyboardButton("📊 الحالة", callback_data="status"),
             ]
-            dm_buttons.append(row2)
-
-            tasks.append(send_to(CHAT_ID, text, InlineKeyboardMarkup(dm_buttons)))
+            tasks.append(send_to(CHAT_ID, text, InlineKeyboardMarkup([row1, row2])))
 
         if CHANNEL and CFG.get("post_channel", True):
             row1 = []
@@ -524,7 +560,7 @@ def menu_text():
         f"├ النطاق السعري: <code>{CFG['min_price']}</code> – <code>{CFG['max_price']}</code> ⭐\n"
         f"├ الهدايا المحددة: <b>{gifts_txt}</b>\n"
         f"├ الموديلات المحددة: <b>{models_txt}</b>\n"
-        f"├ التزامن الحالي: <code>{concurrent}</code> نوع/لحظة (يتكيف تلقائياً {CONCURRENT_MIN}–{CONCURRENT_MAX})\n"
+        f"├ التزامن: <code>{concurrent}</code> (يتكيف {CONCURRENT_MIN}–{CONCURRENT_MAX})\n"
         f"├ مدة الدورة: <code>{CYCLE_SECONDS:.0f}s</code>\n"
         f"├ ذاكرة العروض: <code>{len(seen)}</code> عرض\n"
         f"└ القناة (<code>{CHANNEL or 'غير مربوطة'}</code>): <b>{chan_state}</b>\n\n"
@@ -757,7 +793,7 @@ async def main():
 
         await send_to(
             CHAT_ID,
-            "🛰 <b>Gift Radar v28.1 جاهز ويعمل!</b>\n"
+            "🛰 <b>Gift Radar v28.2 جاهز ويعمل!</b>\n"
             "────────────────────\n"
             "🆕 يلتقط أي هدية جديدة لحظة عرضها\n"
             "⚡ فحص متوازي متكيف — يعرف السرعة الآمنة تلقائياً\n"
