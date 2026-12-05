@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v30.2 — Real-Time Sniper
+giftbot.py v30.4 — Real-Time Sniper
 - تدفق لحظي فردي: لا تجميع، كل هدية جديدة تُعالَج وتُرسَل فوراً بمفردها
 - شرط القنص: هدية جديدة سعرها أقل من الفلور الحالي → إرسال فوري
-- يعرض لكل هدية: Floor / Fair / Long مع نسب الفرق
+- عرض مختصر ومباشر: الاسم الإنكليزي أولاً + السعر + Floor / Fair / Long + BG / Sym + الرابط
 - سرعة متكيّفة + تنظيم طلبات API لتقليل FloodWait
-- أوامر مالك كاملة + حماية من انهيار الشبكة
+- أوامر وأزرار مالك شغالة بالكامل + حماية من انهيار الشبكة
 """
 import asyncio
 import json
@@ -240,6 +240,8 @@ def attrs_of(g):
             out["backdrop"] = getattr(a, "name", "") or ""
         elif isinstance(a, types.StarGiftAttributePattern):
             out["symbol"] = getattr(a, "name", "") or ""
+    if not out["model"]:
+        out["model"] = getattr(gift_obj, "title", "") or getattr(g, "title", "") or ""
     return out
 
 def _resell_items(g):
@@ -267,9 +269,10 @@ def num_of(g):
     return int(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else 0
 
 # =========================================================
-# ذاكرة التتبع (Seen Cache) — منع التكرار
+# ذاكرة التتبع (Seen Cache) وحفظ آخر فلور لكل نوع هدية
 # =========================================================
 seen = {}
+last_floor = {}
 
 def _prune():
     now = time.time()
@@ -286,7 +289,7 @@ def mark_seen(g):
     seen[(id_of(g), num_of(g))] = time.time()
 
 # =========================================================
-# الفلترة
+# الفلترة والشكل المختصر للرسالة
 # =========================================================
 def passes_filters(g):
     gid = id_of(g)
@@ -305,48 +308,43 @@ def passes_filters(g):
     return True
 
 def text_of(g, floor_price):
-    """عرض التفاصيل مع المؤشرات الثلاثة: Floor / Fair / Long ونسب الفرق"""
+    """عرض مختصر ومباشر: الاسم الإنكليزي أولاً + السعر + Floor / Fair / Long + BG / Sym + الرابط"""
     a = attrs_of(g)
     price = price_of(g)
-    gid = id_of(g)
     num = num_of(g)
     slug = getattr(g, "slug", "") or ""
     link = f"https://t.me/nft/{slug}" if slug else ""
+
+    name = a["model"] or "Gift"
+    num_part = f" <code>#{num}</code>" if num else ""
 
     fair = floor_price * FAIR_FACTOR if floor_price > 0 else 0
     long_p = floor_price * LONG_FACTOR if floor_price > 0 else 0
 
     def pct(target):
-        """نسبة فرق السعر الحالي عن المؤشر"""
         if target <= 0:
             return "—"
         d = ((price - target) / target) * 100
         return f"+{d:.1f}%" if d >= 0 else f"{d:.1f}%"
 
-    if floor_price > 0 and price < floor_price:
-        badge = f"🔥🔥 <b>أقل من الفلور بـ {floor_price - price} ⭐ — فرصة قنص!</b>\n"
-    elif floor_price > 0 and price == floor_price:
-        badge = "⚡ <b>على الفلور مباشرة</b>\n"
-    else:
-        badge = "🆕 <b>هدية جديدة</b>\n"
+    floor_str = f"<code>{floor_price}</code>" if floor_price > 0 else "<code>—</code>"
+    fair_str = f"<code>{fair:.0f}</code>" if floor_price > 0 else "<code>—</code>"
+    long_str = f"<code>{long_p:.0f}</code>" if floor_price > 0 else "<code>—</code>"
 
-    text = (
-        f"{badge}"
-        f"🎁 <b>الهدية:</b> {a['model'] or '—'}"
-        + (f" <code>#{num}</code>" if num else "")
-        + f" (نوع <code>{gid}</code>)\n"
-        f"⭐ <b>السعر الحالي:</b> <code>{price}</code> نجمة\n\n"
-        f"📉 <b>Floor (الحد الأدنى):</b> <code>{floor_price or '—'}</code> ⭐ "
-        f"(<b>{pct(floor_price)}</b>)\n"
-        f"⚖️ <b>Fair (العادل):</b> <code>{fair:.0f}</code> ⭐ "
-        f"(<b>{pct(fair)}</b>)\n"
-        f"🚀 <b>Long (طويل المدى):</b> <code>{long_p:.0f}</code> ⭐ "
-        f"(<b>{pct(long_p)}</b>)\n\n"
-        f"🖼 <b>الخلفية:</b> {a['backdrop'] or '—'}\n"
-        f"✨ <b>الرمز:</b> {a['symbol'] or '—'}\n\n"
-        f"🔗 {link}"
-    )
-    return text, link
+    lines = [
+        f"🎁 <b>{name}</b>{num_part}",
+        f"⭐ <code>{price}</code>",
+        "",
+        f"Floor: {floor_str} (<code>{pct(floor_price)}</code>)",
+        f"Fair: {fair_str} (<code>{pct(fair)}</code>)",
+        f"Long: {long_str} (<code>{pct(long_p)}</code>)",
+        "",
+        f"BG: {a['backdrop'] or '—'} | Sym: {a['symbol'] or '—'}",
+    ]
+    if link:
+        lines.append(link)
+
+    return "\n".join(lines), link
 
 client = TelegramClient(
     StringSession(SESSION) if SESSION else StringSession(),
@@ -400,7 +398,11 @@ async def refresh_gift_ids():
         return gift_cache
     try:
         res = await client(functions.payments.GetStarGiftsRequest(hash=0))
-        ids = [int(g.id) for g in (getattr(res, "gifts", None) or []) if getattr(g, "id", 0)]
+        ids = []
+        for g in (getattr(res, "gifts", None) or []):
+            gid = getattr(g, "id", 0)
+            if gid:
+                ids.append(int(gid))
         wanted = [int(x) for x in (CFG.get("gift_ids") or [])]
         gift_cache = [i for i in ids if not wanted or i in wanted]
         cache_time = time.time()
@@ -428,7 +430,11 @@ async def prime_memory():
             async with sem:
                 try:
                     res = await fetch_resale(gid)
-                    for g in (getattr(res, "gifts", None) or []):
+                    gifts = getattr(res, "gifts", None) or []
+                    prices = [price_of(x) for x in gifts if price_of(x) > 0]
+                    if prices:
+                        last_floor[gid] = min(prices)
+                    for g in gifts:
                         mark_seen(g)
                         count += 1
                 except FloodWaitError as e:
@@ -450,7 +456,7 @@ async def prime_memory():
 async def check_one(gid):
     """فحص موديل واحد. أي هدية جديدة مؤهلة تُرسل فوراً هنا. يعيد (أُرسل؟، الفلور)"""
     sent = False
-    floor_price = 0
+    floor_price = last_floor.get(gid, 0)
 
     try:
         res = await fetch_resale(gid)
@@ -459,7 +465,11 @@ async def check_one(gid):
         if gifts:
             known_prices = [price_of(x) for x in gifts if not is_new(x) and price_of(x) > 0]
             all_prices = [price_of(x) for x in gifts if price_of(x) > 0]
-            floor_price = min(known_prices) if known_prices else (min(all_prices) if all_prices else 0)
+
+            if known_prices:
+                floor_price = min(known_prices)
+            elif floor_price <= 0 and all_prices:
+                floor_price = min(all_prices)
 
             for g in gifts:
                 if not is_new(g):
@@ -478,6 +488,9 @@ async def check_one(gid):
                         "🎯 قنص فوري: %s #%s | سعر=%s⭐ | فلور=%s⭐",
                         attrs_of(g)["model"], num_of(g), price, floor_price,
                     )
+
+            if all_prices:
+                last_floor[gid] = min(all_prices)
             on_cycle_success()
 
     except FloodWaitError as e:
@@ -520,7 +533,7 @@ async def loop():
         await asyncio.sleep(max(0.5, scan_interval - (time.time() - t)))
 
 # =========================================================
-# أوامر المالك
+# أوامر وأزرار المالك
 # =========================================================
 def owner_id():
     return str(OWNER) if OWNER else str(CHAT_ID)
@@ -530,6 +543,18 @@ def is_owner(update):
     return bool(user and str(user.id) == owner_id())
 
 tg = Application.builder().token(BOT_TOKEN).build() if BOT_TOKEN else None
+
+def build_status_text():
+    live = bool(TASK and not TASK.done())
+    chan = "🟢" if (CFG.get("post_channel") and CHANNEL) else "🔴"
+    return (
+        f"🛰 <b>الحالة:</b> {'🟢 يعمل' if live else '🔴 متوقف'}\n"
+        f"⚡ <b>السرعة:</b> <code>{scan_interval:.1f}s</code> (أساس {INTERVAL:.1f}s)\n"
+        f"💰 <b>السعر:</b> <code>{CFG['min_price']}</code>–<code>{CFG['max_price']}</code> ⭐\n"
+        f"🎯 <b>الشرط:</b> جديد أقل من الفلور\n"
+        f"🧠 <b>الذاكرة:</b> <code>{len(seen)}</code>\n"
+        f"🔄 <b>التزامن:</b> <code>{concurrent}</code>  |  📢 <b>القناة:</b> {chan}"
+    )
 
 def menu_text():
     live = "🟢 يعمل" if (TASK and not TASK.done()) else "🔴 متوقف"
@@ -562,16 +587,22 @@ def menu_text():
         "• /on | /off | /status"
     )
 
-async def _reply(u: Update, text: str):
-    if getattr(u, "callback_query", None):
-        await u.callback_query.message.reply_text(text, parse_mode="HTML")
+async def _reply(u: Update, c: ContextTypes.DEFAULT_TYPE, text: str):
+    if getattr(u, "callback_query", None) and u.callback_query.message:
+        await c.bot.send_message(
+            chat_id=u.callback_query.message.chat_id,
+            text=text,
+            parse_mode="HTML",
+        )
     elif u.message:
         await u.message.reply_text(text, parse_mode="HTML")
+    elif u.effective_chat:
+        await c.bot.send_message(chat_id=u.effective_chat.id, text=text, parse_mode="HTML")
 
 async def c_menu(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u):
-        return await _reply(u, "⛔️ للمالك فقط.")
-    await _reply(u, menu_text())
+        return await _reply(u, c, "⛔️ للمالك فقط.")
+    await _reply(u, c, menu_text())
 
 def parse_int(val):
     try:
@@ -584,28 +615,28 @@ async def c_min(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u): return
     n = parse_int(c.args[0]) if c.args else None
     if n is None:
-        return await _reply(u, "⚠️ الصيغة: <code>/minprice 50</code>")
+        return await _reply(u, c, "⚠️ الصيغة: <code>/minprice 50</code>")
     if n > int(CFG["max_price"]):
-        return await _reply(u, f"⚠️ أكبر من الحد الأعلى ({CFG['max_price']})! استخدم /price {CFG['max_price']}-{n}")
+        return await _reply(u, c, f"⚠️ أكبر من الحد الأعلى ({CFG['max_price']})! استخدم /price {CFG['max_price']}-{n}")
     CFG["min_price"] = n
     normalize_prices(); save_cfg()
-    await _reply(u, f"✅ أقل سعر: <code>{CFG['min_price']}</code> ⭐")
+    await _reply(u, c, f"✅ أقل سعر: <code>{CFG['min_price']}</code> ⭐")
 
 async def c_max(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u): return
     n = parse_int(c.args[0]) if c.args else None
     if n is None:
-        return await _reply(u, "⚠️ الصيغة: <code>/maxprice 5000</code>")
+        return await _reply(u, c, "⚠️ الصيغة: <code>/maxprice 5000</code>")
     if n < int(CFG["min_price"]):
-        return await _reply(u, f"⚠️ أقل من الحد الأدنى ({CFG['min_price']})! استخدم /price {n}-{CFG['min_price']}")
+        return await _reply(u, c, f"⚠️ أقل من الحد الأدنى ({CFG['min_price']})! استخدم /price {n}-{CFG['min_price']}")
     CFG["max_price"] = n
     normalize_prices(); save_cfg()
-    await _reply(u, f"✅ أعلى سعر: <code>{CFG['max_price']}</code> ⭐")
+    await _reply(u, c, f"✅ أعلى سعر: <code>{CFG['max_price']}</code> ⭐")
 
 async def c_price(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u): return
     if not c.args:
-        return await _reply(u, "⚠️ الصيغة: <code>/price 50-5000</code>")
+        return await _reply(u, c, "⚠️ الصيغة: <code>/price 50-5000</code>")
     raw = " ".join(c.args).strip()
     lo = hi = None
     for sep in ("-", " ", "إلى", "الي", "to"):
@@ -617,27 +648,27 @@ async def c_price(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if lo is None and hi is None:
         n = parse_int(raw)
         if n is None:
-            return await _reply(u, "⚠️ رقم غير صالح!")
+            return await _reply(u, c, "⚠️ رقم غير صالح!")
         CFG["max_price"] = n
     elif lo is not None and hi is not None:
         if lo > hi:
             lo, hi = hi, lo
         CFG["min_price"], CFG["max_price"] = lo, hi
     else:
-        return await _reply(u, "⚠️ رقم غير صالح!")
+        return await _reply(u, c, "⚠️ رقم غير صالح!")
     normalize_prices(); save_cfg()
-    await _reply(u, f"✅ النطاق: <code>{CFG['min_price']}</code> – <code>{CFG['max_price']}</code> ⭐")
+    await _reply(u, c, f"✅ النطاق: <code>{CFG['min_price']}</code> – <code>{CFG['max_price']}</code> ⭐")
 
 async def c_speed(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u): return
     global INTERVAL, scan_interval, success_streak
     n = parse_int(c.args[0]) if c.args else None
     if n is None:
-        return await _reply(u, f"⚡ السرعة الحالية: <code>{scan_interval:.1f}s</code>\nالصيغة: <code>/speed 3</code>")
+        return await _reply(u, c, f"⚡ السرعة الحالية: <code>{scan_interval:.1f}s</code>\nالصيغة: <code>/speed 3</code>")
     INTERVAL = max(1.0, float(n))
     scan_interval = INTERVAL
     success_streak = 0
-    await _reply(u, f"⚡ السرعة الأساسية: <code>{INTERVAL:.1f}s</code>")
+    await _reply(u, c, f"⚡ السرعة الأساسية: <code>{INTERVAL:.1f}s</code>")
 
 async def c_only(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u): return
@@ -648,72 +679,68 @@ async def c_only(u: Update, c: ContextTypes.DEFAULT_TYPE):
         global cache_time
         cache_time = 0
         txt = ", ".join(map(str, CFG["gift_ids"])) if CFG["gift_ids"] else "الكل"
-        await _reply(u, f"✅ الهدايا: <b>{txt}</b>")
+        await _reply(u, c, f"✅ الهدايا: <b>{txt}</b>")
     except Exception:
-        await _reply(u, "⚠️ الصيغة: <code>/only 123,456</code>")
+        await _reply(u, c, "⚠️ الصيغة: <code>/only 123,456</code>")
 
 async def c_model(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u): return
     if not c.args:
-        return await _reply(u, "⚠️ الصيغة: <code>/model happy,Vice Cream</code>")
+        return await _reply(u, c, "⚠️ الصيغة: <code>/model happy,Vice Cream</code>")
     raw = " ".join(c.args)
     CFG["models"] = [] if raw == "0" else [m.strip() for m in raw.split(",") if m.strip()]
     save_cfg()
     txt = ", ".join(CFG["models"]) if CFG["models"] else "الكل"
-    await _reply(u, f"✅ الموديلات: <b>{txt}</b>")
+    await _reply(u, c, f"✅ الموديلات: <b>{txt}</b>")
 
 async def c_chan(u: Update, c: ContextTypes.DEFAULT_TYPE):
     if not is_owner(u): return
     if not CHANNEL:
-        return await _reply(u, "⚠️ أضف CHANNEL_ID أولاً.")
+        return await _reply(u, c, "⚠️ أضف CHANNEL_ID أولاً.")
     CFG["post_channel"] = (c.args[0].lower() == "on") if c.args else (not CFG["post_channel"])
     save_cfg()
-    await _reply(u, f"📢 القناة: {'🟢 مفعّلة' if CFG['post_channel'] else '🔴 معطّلة'}")
+    await _reply(u, c, f"📢 القناة: {'🟢 مفعّلة' if CFG['post_channel'] else '🔴 معطّلة'}")
 
 async def c_status(u: Update, c: ContextTypes.DEFAULT_TYPE):
-    if not is_owner(u): return
-    live = TASK and not TASK.done()
-    chan = "🟢" if (CFG.get("post_channel") and CHANNEL) else "🔴"
-    await _reply(
-        u,
-        f"🛰 <b>الحالة:</b> {'🟢 يعمل' if live else '🔴 متوقف'}\n"
-        f"⚡ <b>السرعة:</b> <code>{scan_interval:.1f}s</code> (أساس {INTERVAL:.1f}s)\n"
-        f"💰 <b>السعر:</b> <code>{CFG['min_price']}</code>–<code>{CFG['max_price']}</code> ⭐\n"
-        f"🎯 <b>الشرط:</b> جديد أقل من الفلور\n"
-        f"🧠 <b>الذاكرة:</b> <code>{len(seen)}</code>\n"
-        f"🔄 <b>التزامن:</b> <code>{concurrent}</code>  |  📢 <b>القناة:</b> {chan}",
-    )
+    if not is_owner(u):
+        return await _reply(u, c, "⛔️ للمالك فقط.")
+    await _reply(u, c, build_status_text())
 
 async def c_off(u: Update, c: ContextTypes.DEFAULT_TYPE):
-    if not is_owner(u): return
+    if not is_owner(u):
+        return await _reply(u, c, "⛔️ للمالك فقط.")
     global TASK
     if TASK:
         TASK.cancel()
         TASK = None
-    await _reply(u, "⏹ <b>تم الإيقاف.</b>")
+    await _reply(u, c, "⏹ <b>تم الإيقاف.</b>")
 
 async def c_on(u: Update, c: ContextTypes.DEFAULT_TYPE):
-    if not is_owner(u): return
+    if not is_owner(u):
+        return await _reply(u, c, "⛔️ للمالك فقط.")
     global TASK
     if TASK and not TASK.done():
-        await _reply(u, "🟢 يعمل مسبقاً.")
+        await _reply(u, c, "🟢 يعمل مسبقاً.")
     else:
         TASK = asyncio.create_task(loop())
-        await _reply(u, "🟢 <b>تم التشغيل!</b>")
+        await _reply(u, c, "🟢 <b>تم التشغيل!</b>")
 
 async def button_handler(u: Update, c: ContextTypes.DEFAULT_TYPE):
     q = u.callback_query
+    if not q or not q.from_user:
+        return
     if str(q.from_user.id) != owner_id():
         return await q.answer("⛔️ للمالك فقط.", show_alert=True)
+
     if q.data == "toggle_off":
-        await c_off(u, c)
         await q.answer("تم الإيقاف")
+        await c_off(u, c)
     elif q.data == "toggle_on":
-        await c_on(u, c)
         await q.answer("تم التشغيل")
+        await c_on(u, c)
     elif q.data == "status":
+        await q.answer("جاري جلب الحالة...")
         await c_status(u, c)
-        await q.answer()
     else:
         await q.answer()
 
@@ -742,11 +769,11 @@ async def main():
 
         await tg.initialize()
         await tg.start()
-        await tg.updater.start_polling(allowed_updates=Update.ALL_TYPES)
+        await tg.updater.start_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 
         await send_to(
             CHAT_ID,
-            "🛰 <b>Real-Time Sniper v30.2 جاهز!</b>\n"
+            "🛰 <b>Real-Time Sniper v30.4 جاهز!</b>\n"
             "────────────────────\n"
             f"🎯 القنص: هدية جديدة أقل من الفلور ضمن {CFG['min_price']}–{CFG['max_price']} ⭐\n"
             f"⚡ السرعة: {INTERVAL:.1f}s (متكيّفة حتى {INTERVAL_MAX:.0f}s)\n"
