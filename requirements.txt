@@ -1,3 +1,4 @@
 telethon
-aiohttp
 python-telegram-bot
+aiohttp
+python-dotenv
