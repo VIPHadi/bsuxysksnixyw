@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-giftbot.py v30.1 — Real-Time Sniper
+giftbot.py v30.2 — Real-Time Sniper
 - تدفق لحظي فردي: لا تجميع، كل هدية جديدة تُعالَج وتُرسَل فوراً بمفردها
 - شرط القنص: هدية جديدة سعرها أقل من الفلور الحالي → إرسال فوري
 - يعرض لكل هدية: Floor / Fair / Long مع نسب الفرق
-- سرعة متكيّفة: 2s → 15s تلقائياً عند FloodWait، وتعود للسرعة بعد نجاح متتالٍ
+- سرعة متكيّفة + تنظيم طلبات API لتقليل FloodWait
 - أوامر مالك كاملة + حماية من انهيار الشبكة
 """
 import asyncio
@@ -77,9 +77,9 @@ OWNER_USERNAME = env_raw("OWNER_USERNAME", "")
 MIN_PRICE = env_int("MIN_PRICE", 10)
 MAX_PRICE = env_int("MAX_PRICE", 10000)
 
-INTERVAL = env_float("INTERVAL", 2.0)            # السرعة الأساسية للفحص
+INTERVAL = env_float("INTERVAL", 3.0)            # السرعة الأساسية للفحص
 INTERVAL_MAX = env_float("INTERVAL_MAX", 15.0)   # أقصى فاصل (أبطأ) عند الضغط
-CYCLE_SECONDS = env_float("CYCLE_SECONDS", 2.0)  # مدة الدورة (مرادف INTERVAL)
+CYCLE_SECONDS = env_float("CYCLE_SECONDS", 3.0)  # مدة الدورة (مرادف INTERVAL)
 
 SEND_GAP = env_float("SEND_GAP", 0.5)
 DEDUP_MIN = env_int("DEDUP_MIN", 720)            # ذاكرة التكرار بالدقائق (12 ساعة)
@@ -88,9 +88,9 @@ DEDUP_MIN = env_int("DEDUP_MIN", 720)            # ذاكرة التكرار ب�
 FAIR_FACTOR = env_float("FAIR_FACTOR", 1.15)     # Fair = Floor × 1.15
 LONG_FACTOR = env_float("LONG_FACTOR", 2.0)      # Long = Floor × 2.0
 
-CONCURRENT_MAX = env_int("CONCURRENT", 8)
-CONCURRENT_MIN = 2
-concurrent = CONCURRENT_MAX
+CONCURRENT_MAX = env_int("CONCURRENT", 2)        # تزامن هادئ لتقليل FloodWait
+CONCURRENT_MIN = 1
+concurrent = max(1, CONCURRENT_MAX)
 
 FLOOD_COOLDOWN = 3.0      # هامش أمان فوق e.seconds
 SUCCESS_STREAK_RESET = 5  # عدد الدورات الناجحة المتتالية لبدء تخفيض الفاصل
@@ -104,12 +104,12 @@ if _missing:
     sys.exit(1)
 
 log.info(
-    "📋 الإعدادات: API_ID=%s | API_HASH=%s | SESSION=%s | BOT_TOKEN=%s | CHAT_ID=%s | INTERVAL=%ss",
+    "📋 الإعدادات: API_ID=%s | API_HASH=%s | SESSION=%s | BOT_TOKEN=%s | CHAT_ID=%s | INTERVAL=%ss | CONCURRENT=%s",
     API_ID,
     (API_HASH[:4] + "...") if API_HASH else "❌",
     "✔" if SESSION else "❌",
     (BOT_TOKEN[:8] + "...") if BOT_TOKEN else "❌",
-    CHAT_ID, INTERVAL,
+    CHAT_ID, INTERVAL, concurrent,
 )
 
 CONFIG = "config.json"
@@ -355,6 +355,7 @@ client = TelegramClient(
 )
 
 gift_cache, cache_time = [], 0
+api_lock = asyncio.Lock()
 
 # =========================================================
 # السرعة المتكيّفة + معالجة FloodWait
@@ -371,13 +372,27 @@ def on_cycle_success():
         log.info("⚡ تخفيف الفاصل إلى %.1fs (استقرار)", scan_interval)
 
 def on_flood(e_seconds):
-    """فلود: نحترم الانتظار + نرفع الفاصل تصاعدياً 2→4→8→15"""
+    """فلود: نحترم الانتظار + نرفع الفاصل تصاعدياً 3→6→12→15"""
     global scan_interval, success_streak
     success_streak = 0
     if scan_interval < INTERVAL_MAX:
         scan_interval = min(INTERVAL_MAX, max(INTERVAL, scan_interval * 2))
     log.warning("⏳ FloodWait %ss → فاصل جديد %.1fs", e_seconds, scan_interval)
     return e_seconds + FLOOD_COOLDOWN
+
+async def fetch_resale(gid):
+    """جلب عروض إعادة البيع بشكل منظم لتجنب تكدس FloodWait"""
+    async with api_lock:
+        await asyncio.sleep(0.25)
+        return await client(
+            functions.payments.GetResaleStarGiftsRequest(
+                gift_id=gid,
+                sort_by_price=True,
+                offset="",
+                limit=50,
+                stars_only=True,
+            )
+        )
 
 async def refresh_gift_ids():
     global gift_cache, cache_time
@@ -412,15 +427,7 @@ async def prime_memory():
             nonlocal count
             async with sem:
                 try:
-                    res = await client(
-                        functions.payments.GetResaleStarGiftsRequest(
-                            gift_id=gid,
-                            sort_by_price=True,
-                            offset="",
-                            limit=50,
-                            stars_only=True,
-                        )
-                    )
+                    res = await fetch_resale(gid)
                     for g in (getattr(res, "gifts", None) or []):
                         mark_seen(g)
                         count += 1
@@ -446,19 +453,10 @@ async def check_one(gid):
     floor_price = 0
 
     try:
-        res = await client(
-            functions.payments.GetResaleStarGiftsRequest(
-                gift_id=gid,
-                sort_by_price=True,
-                offset="",
-                limit=50,
-                stars_only=True,
-            )
-        )
+        res = await fetch_resale(gid)
         gifts = getattr(res, "gifts", None) or []
 
         if gifts:
-            # نحسب الفلور من العروض المعروفة سابقاً حتى لا يفسد الفلور بنزول عرض أرخص جديد
             known_prices = [price_of(x) for x in gifts if not is_new(x) and price_of(x) > 0]
             all_prices = [price_of(x) for x in gifts if price_of(x) > 0]
             floor_price = min(known_prices) if known_prices else (min(all_prices) if all_prices else 0)
@@ -557,7 +555,7 @@ def menu_text():
         "• /minprice <code>50</code>\n"
         "• /maxprice <code>5000</code>\n"
         "• /price <code>50-5000</code>\n"
-        "• /speed <code>2</code> — السرعة الأساسية بالثواني\n"
+        "• /speed <code>3</code> — السرعة الأساسية بالثواني\n"
         "• /only <code>123,456</code> — موديلات محددة (0 = الكل)\n"
         "• /model <code>happy,Vice Cream</code> — فلترة موديلات (0 = الكل)\n"
         "• /chan <code>on|off</code>\n"
@@ -635,7 +633,7 @@ async def c_speed(u: Update, c: ContextTypes.DEFAULT_TYPE):
     global INTERVAL, scan_interval, success_streak
     n = parse_int(c.args[0]) if c.args else None
     if n is None:
-        return await _reply(u, f"⚡ السرعة الحالية: <code>{scan_interval:.1f}s</code>\nالصيغة: <code>/speed 2</code>")
+        return await _reply(u, f"⚡ السرعة الحالية: <code>{scan_interval:.1f}s</code>\nالصيغة: <code>/speed 3</code>")
     INTERVAL = max(1.0, float(n))
     scan_interval = INTERVAL
     success_streak = 0
@@ -748,7 +746,7 @@ async def main():
 
         await send_to(
             CHAT_ID,
-            "🛰 <b>Real-Time Sniper v30.1 جاهز!</b>\n"
+            "🛰 <b>Real-Time Sniper v30.2 جاهز!</b>\n"
             "────────────────────\n"
             f"🎯 القنص: هدية جديدة أقل من الفلور ضمن {CFG['min_price']}–{CFG['max_price']} ⭐\n"
             f"⚡ السرعة: {INTERVAL:.1f}s (متكيّفة حتى {INTERVAL_MAX:.0f}s)\n"
