@@ -1,26 +1,30 @@
-name: Gift Bot
+name: Gift Radar
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 */6 * * *"
+    - cron: "*/25 * * * *"
 
 jobs:
-  run:
+  run-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 356
+    timeout-minutes: 20
+    env:
+      API_ID: ${{ secrets.API_ID }}
+      API_HASH: ${{ secrets.API_HASH }}
+      SESSION: ${{ secrets.SESSION }}
+      BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+      CHAT_ID: ${{ secrets.CHAT_ID }}
+      CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+      OWNER_USERNAME: ${{ secrets.OWNER_USERNAME }}
+      MIN_PRICE: "10"
+      MAX_PRICE: "1000"
+      CONCURRENT: "10"
+      CYCLE_SECONDS: "25"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - run: pip install -r requirements.txt
-      - name: Run
-        env:
-          SESSION:    ${{ secrets.SESSION }}
-          OWNER:      ${{ secrets.OWNER }}
-          BOT_TOKEN:  ${{ secrets.BOT_TOKEN }}
-          CHAT_ID:    ${{ secrets.CHAT_ID }}
-          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
-          INTERVAL: "2.0"
-        run: python giftbot.py
+      - run: python giftbot.py
