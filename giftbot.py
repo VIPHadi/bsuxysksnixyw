@@ -172,7 +172,7 @@ async def publish(text, link=None):
                 row1.append(InlineKeyboardButton("🛒 شراء فوري", url=link))
 
             owner_link = f"https://t.me/{OWNER_USERNAME}" if OWNER_USERNAME else "https://t.me/Telegram"
-            row1.append(InlineKeyboardButton("👤 الحقوق", url=owner_link))
+            row1.append(InlineKeyboardButton("👤 المطور", url=owner_link))
 
             ch_buttons.append(row1)
             markup_ch = InlineKeyboardMarkup(ch_buttons)
