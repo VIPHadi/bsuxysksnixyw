@@ -5,6 +5,10 @@ on:
   schedule:
     - cron: "0 */6 * * *"
 
+concurrency:
+  group: giftbot-single-session
+  cancel-in-progress: false
+
 permissions:
   actions: write
   contents: read
@@ -29,6 +33,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run bot (auto-handoff)
+        id: bot_step
         env:
           API_ID: ${{ secrets.API_ID }}
           API_HASH: ${{ secrets.API_HASH }}
@@ -49,11 +54,16 @@ jobs:
           LONG_FACTOR: ${{ secrets.LONG_FACTOR }}
           CONCURRENT: ${{ secrets.CONCURRENT }}
         run: |
+          START_TS=$(date +%s)
           timeout 350m python giftbot.py || true
+          END_TS=$(date +%s)
+          ELAPSED=$((END_TS - START_TS))
+          echo "elapsed=$ELAPSED" >> "$GITHUB_OUTPUT"
 
-      - name: Trigger next session
-        if: always()
+      - name: Trigger next session safely
+        if: always() && steps.bot_step.outputs.elapsed >= '20000'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          sleep 120
           gh workflow run bot.yml --ref ${{ github.ref_name }}
