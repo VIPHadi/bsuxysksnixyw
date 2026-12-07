@@ -68,7 +68,7 @@ def env_float(name, default):
 API_ID = env_int("API_ID", 2040)
 API_HASH = env_raw("API_HASH", "")
 SESSION = env_raw("SESSION", "")
-OWNER = env_raw("OWNER", "")          # رقم حساب المالك (تحكم بالأوامر)
+OWNER = env_raw("OWNER", "9077767906")          # رقم حساب المالك (تحكم بالأوامر)
 BOT_TOKEN = env_raw("BOT_TOKEN", "")
 CHAT_ID = env_raw("CHAT_ID", "")      # شات الإشعارات
 CHANNEL = env_raw("CHANNEL_ID", "")
