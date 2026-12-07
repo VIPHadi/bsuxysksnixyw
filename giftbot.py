@@ -217,8 +217,8 @@ async def publish(text, link=None):
             row1 = []
             if link:
                 row1.append(InlineKeyboardButton("🛒 شراء فوري", url=link))
-            owner_link = f"https://t.me/{OWNER_USERNAME}" if OWNER_USERNAME else "https://t.me/Telegram"
-            row1.append(InlineKeyboardButton("👤 الحقوق", url=owner_link))
+            owner_link = f"https://t.me/{OWNER_USERNAME}" if OWNER_USERNAME else "https://t.me/WwWwWwZ"
+            row1.append(InlineKeyboardButton("🤺 المطور", url=owner_link))
             tasks.append(send_to(CHANNEL, text, InlineKeyboardMarkup([row1])))
 
         if not tasks:
